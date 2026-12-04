@@ -1,0 +1,321 @@
+"""MemoryMesh Streamlit Dashboard (pure HTTP client for the FastAPI backend)."""
+
+from datetime import datetime, timezone
+import os
+from typing import Any
+
+import httpx
+import streamlit as st
+
+API_BASE_URL = os.getenv("API_BASE_URL", "http://127.0.0.1:8000").rstrip("/")
+
+st.set_page_config(
+    page_title="MemoryMesh — Conflict-Aware Memory Engine",
+    page_icon="🧠",
+    layout="wide",
+)
+
+OUTCOME_BADGES = {
+    "accepted_new": "🟢 Accepted New",
+    "duplicate": "🔵 Duplicate (Evidence Attached)",
+    "updated": "🟡 Genuine Update (New Version)",
+    "contextual_coexistence": "🟣 Contextual Coexistence",
+    "conflict_pending_review": "🔴 Conflict (Pending Review)",
+    "uncertain_pending_review": "🟠 Uncertain (Pending Review)",
+    "resolved_accepted": "✅ Resolved (Accepted)",
+    "rejected": "⚫ Rejected",
+}
+
+
+def api_get(path: str, params: dict[str, Any] | None = None) -> Any:
+    with httpx.Client(timeout=30.0) as client:
+        resp = client.get(f"{API_BASE_URL}{path}", params=params)
+        resp.raise_for_status()
+        return resp.json()
+
+
+def api_post(path: str, payload: dict[str, Any]) -> Any:
+    with httpx.Client(timeout=60.0) as client:
+        resp = client.post(f"{API_BASE_URL}{path}", json=payload)
+        resp.raise_for_status()
+        return resp.json()
+
+
+st.title("🧠 MemoryMesh")
+st.caption("General-purpose, conflict-aware long-term memory management engine")
+
+with st.sidebar:
+    st.subheader("Backend Status")
+    try:
+        health = api_get("/health")
+        st.success(f"API Online ({health.get('status', 'ok')})")
+    except Exception as exc:
+        st.error(f"API Unreachable at {API_BASE_URL}: {exc}")
+    st.markdown(f"**Endpoint:** `{API_BASE_URL}`")
+
+tabs = st.tabs(
+    [
+        "1. Memory Ingestion",
+        "2. Memory Explorer",
+        "3. Conflict Lab",
+        "4. Version History",
+        "5. Memory Retrieval",
+    ]
+)
+
+# ---------------------------------------------------------------------------
+# Tab 1: Memory Ingestion
+# ---------------------------------------------------------------------------
+with tabs[0]:
+    st.header("Memory Ingestion")
+    st.write("Submit natural-language statements. MemoryMesh extracts atomic facts, compares them against existing knowledge, and deterministically resolves duplicates, updates, contexts, and conflicts.")
+
+    with st.form("ingest_form"):
+        text_input = st.text_area(
+            "Natural-language statement",
+            placeholder="e.g., Acme Corp's primary database is PostgreSQL.",
+            height=110,
+        )
+        col1, col2, col3 = st.columns(3)
+        with col1:
+            source_type = st.selectbox("Source Type", ["user_input", "document", "agent_observation", "api_event"])
+        with col2:
+            source_label = st.text_input("Source Label", value="manual-entry")
+        with col3:
+            reliability = st.slider("Source Reliability", min_value=0.0, max_value=1.0, value=0.80, step=0.05)
+        submitted = st.form_submit_button("Ingest Statement", type="primary")
+
+    if submitted:
+        if not text_input.strip():
+            st.warning("Please enter a statement.")
+        else:
+            try:
+                res = api_post(
+                    "/api/ingest",
+                    {
+                        "text": text_input.strip(),
+                        "source_type": source_type,
+                        "source_label": source_label.strip() or "manual",
+                        "reliability_weight": reliability,
+                    },
+                )
+                st.success(f"Processed {len(res['results'])} extracted fact(s) (Source ID: `{res['source_id']}`).")
+                for idx, item in enumerate(res["results"], start=1):
+                    badge = OUTCOME_BADGES.get(item["outcome"], item["outcome"])
+                    with st.expander(f"Fact #{idx}: {badge}", expanded=True):
+                        fact = item["fact"]
+                        st.markdown(
+                            f"**({fact['subject']}, `{fact['predicate']}`, {fact['value']})**  \n"
+                            f"**Context:** `{fact['context']}` | **Confidence:** `{fact['confidence']:.2f}`"
+                        )
+                        st.info(f"**Decision Explanation:** {item['explanation']}")
+                        st.caption(
+                            f"Observation ID: `{item['observation_id']}` | "
+                            f"Memory ID: `{item.get('memory_id')}` | "
+                            f"Version ID: `{item.get('version_id')}`"
+                        )
+                        if item.get("comparison_details"):
+                            st.json(item["comparison_details"])
+            except Exception as exc:
+                st.error(f"Ingestion failed: {exc}")
+
+# ---------------------------------------------------------------------------
+# Tab 2: Memory Explorer
+# ---------------------------------------------------------------------------
+with tabs[1]:
+    st.header("Memory Explorer")
+    col_f1, col_f2 = st.columns([3, 1])
+    with col_f1:
+        subject_filter = st.text_input("Filter by subject", placeholder="e.g., Acme Corp")
+    with col_f2:
+        st.write("")
+        st.write("")
+        refresh_explorer = st.button("Refresh Explorer")
+
+    try:
+        memories = api_get("/api/memories", params={"subject": subject_filter or None, "limit": 200})
+        if not memories:
+            st.info("No accepted memories stored yet.")
+        else:
+            st.write(f"Showing **{len(memories)}** active current memory record(s).")
+            st.dataframe(
+                [
+                    {
+                        "memory_id": m["memory_id"],
+                        "subject": m["subject"],
+                        "predicate": m["predicate"],
+                        "value": m["value"],
+                        "context": m["context"],
+                        "version": f"v{m['version_number']}",
+                        "confidence": round(m["confidence"], 2),
+                        "evidence_count": m["evidence_count"],
+                        "recorded_at": m["recorded_at"],
+                    }
+                    for m in memories
+                ],
+                use_container_width=True,
+            )
+
+        with st.expander("Rich Memory Groupings (Entity & Topic Links)"):
+            groups = api_get("/api/groups")
+            if groups:
+                st.dataframe(groups, use_container_width=True)
+            else:
+                st.caption("No groupings created yet.")
+    except Exception as exc:
+        st.error(f"Failed to load memories: {exc}")
+
+# ---------------------------------------------------------------------------
+# Tab 3: Conflict Lab
+# ---------------------------------------------------------------------------
+with tabs[2]:
+    st.header("Conflict Lab")
+    outcome_filter = st.selectbox(
+        "Filter by Outcome",
+        [
+            "All",
+            "conflict_pending_review",
+            "uncertain_pending_review",
+            "duplicate",
+            "updated",
+            "contextual_coexistence",
+            "accepted_new",
+            "resolved_accepted",
+            "rejected",
+        ],
+    )
+    try:
+        obs_list = api_get(
+            "/api/observations",
+            params={"outcome": None if outcome_filter == "All" else outcome_filter, "limit": 200},
+        )
+        if not obs_list:
+            st.info("No observations match the selected filter.")
+        else:
+            for obs in obs_list:
+                badge = OUTCOME_BADGES.get(obs["outcome"], obs["outcome"])
+                title = f"{badge} — ({obs['subject_norm']}, {obs['predicate_norm']}, {obs['value_norm']})"
+                with st.expander(title, expanded=obs["outcome"] in ("conflict_pending_review", "uncertain_pending_review")):
+                    st.markdown(f"**Raw Statement:** {obs['raw_statement']}")
+                    st.markdown(f"**Explanation:** {obs['explanation']}")
+                    st.caption(
+                        f"Observation ID: `{obs['id']}` | Target Memory: `{obs.get('target_memory_id')}` | "
+                        f"Confidence: `{obs['extraction_confidence']:.2f}` | Observed: `{obs['observed_at']}`"
+                    )
+                    if obs.get("comparison_details"):
+                        st.json(obs["comparison_details"])
+
+                    if obs["outcome"] in ("conflict_pending_review", "uncertain_pending_review"):
+                        note = st.text_input("Review note", key=f"note_{obs['id']}", placeholder="Optional justification")
+                        b1, b2, b3 = st.columns(3)
+                        with b1:
+                            if obs.get("target_memory_id") and st.button("Accept as Update", key=f"upd_{obs['id']}"):
+                                api_post(f"/api/observations/{obs['id']}/resolve", {"action": "accept_as_update", "review_note": note})
+                                st.rerun()
+                        with b2:
+                            if st.button("Accept as New Memory", key=f"new_{obs['id']}"):
+                                api_post(f"/api/observations/{obs['id']}/resolve", {"action": "accept_as_new", "review_note": note})
+                                st.rerun()
+                        with b3:
+                            if st.button("Reject Observation", key=f"rej_{obs['id']}"):
+                                api_post(f"/api/observations/{obs['id']}/resolve", {"action": "reject", "review_note": note})
+                                st.rerun()
+                    elif obs.get("reviewed_at"):
+                        st.success(f"Reviewed at {obs['reviewed_at']}: {obs.get('review_note', '')}")
+    except Exception as exc:
+        st.error(f"Failed to load Conflict Lab: {exc}")
+
+# ---------------------------------------------------------------------------
+# Tab 4: Version History
+# ---------------------------------------------------------------------------
+with tabs[3]:
+    st.header("Version History")
+    try:
+        current_mems = api_get("/api/memories", params={"limit": 200})
+        options = {
+            f"{m['subject']} | {m['predicate']} = {m['value']} ({m['memory_id'][:8]}...)": m["memory_id"]
+            for m in current_mems
+        }
+        selected_label = st.selectbox("Select a Logical Memory", options=list(options.keys())) if options else None
+        manual_id = st.text_input("Or paste Memory UUID directly", value="")
+        target_id = manual_id.strip() or (options[selected_label] if selected_label else "")
+
+        if target_id:
+            history = api_get(f"/api/memories/{target_id}/history")
+            for v in history:
+                status_icon = "🟢 CURRENT" if v["status"] == "current" else "📜 SUPERSEDED"
+                with st.container(border=True):
+                    st.markdown(
+                        f"### Version {v['version_number']} — {status_icon}  \n"
+                        f"**Value:** `{v['value']}` | **Context:** `{v['context']}` | "
+                        f"**Confidence:** `{v['confidence']:.2f}` | **Evidence Count:** `{v['evidence_count']}`"
+                    )
+                    st.markdown(f"**Decision Reason:** {v['decision_reason']}")
+                    st.caption(
+                        f"Version ID: `{v['id']}` | Supersedes: `{v.get('supersedes_version_id')}` | "
+                        f"Valid From: `{v.get('valid_from')}` | Valid To: `{v.get('valid_to')}` | "
+                        f"Recorded: `{v['recorded_at']}`"
+                    )
+    except Exception as exc:
+        st.error(f"Failed to load version history: {exc}")
+
+# ---------------------------------------------------------------------------
+# Tab 5: Memory Retrieval
+# ---------------------------------------------------------------------------
+with tabs[4]:
+    st.header("Memory Retrieval")
+    with st.form("retrieve_form"):
+        query_text = st.text_input("Ask a question or search memories", placeholder="e.g., What database does Acme Corp use?")
+        c1, c2, c3 = st.columns(3)
+        with c1:
+            include_hist = st.checkbox("Include historical (superseded) versions", value=False)
+        with c2:
+            use_as_of = st.checkbox("Point-in-time query (as_of)", value=False)
+            as_of_dt = st.text_input("As-of ISO timestamp (UTC)", value=datetime.now(timezone.utc).isoformat()) if use_as_of else None
+        with c3:
+            top_k = st.slider("Top K results", min_value=1, max_value=25, value=8)
+            synthesize = st.checkbox("Synthesize grounded answer via Groq", value=True)
+        run_query = st.form_submit_button("Retrieve Memories", type="primary")
+
+    if run_query and query_text.strip():
+        try:
+            payload: dict[str, Any] = {
+                "query": query_text.strip(),
+                "include_historical": include_hist,
+                "top_k": top_k,
+                "synthesize_answer": synthesize,
+            }
+            if use_as_of and as_of_dt:
+                payload["as_of"] = as_of_dt.strip()
+            res = api_post("/api/retrieve", payload)
+
+            if res.get("synthesized_answer"):
+                st.subheader("Grounded Answer")
+                st.info(res["synthesized_answer"])
+
+            st.subheader(f"Retrieved Memory Versions ({len(res['items'])})")
+            if not res["items"]:
+                st.warning("No matching memories found.")
+            else:
+                st.dataframe(
+                    [
+                        {
+                            "status": item["status"],
+                            "version": f"v{item['version_number']}",
+                            "subject": item["subject"],
+                            "predicate": item["predicate"],
+                            "value": item["value"],
+                            "context": item["context"],
+                            "similarity": round(item["similarity"], 3),
+                            "valid_from": item["valid_from"],
+                            "valid_to": item["valid_to"],
+                            "recorded_at": item["recorded_at"],
+                            "memory_id": item["memory_id"],
+                        }
+                        for item in res["items"]
+                    ],
+                    use_container_width=True,
+                )
+        except Exception as exc:
+            st.error(f"Retrieval failed: {exc}")
+

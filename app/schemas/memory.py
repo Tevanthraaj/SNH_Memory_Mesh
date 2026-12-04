@@ -1,0 +1,237 @@
+"""Domain and API schemas for MemoryMesh."""
+
+from datetime import datetime
+from enum import Enum
+from typing import Any
+from uuid import UUID
+
+from pydantic import BaseModel, Field
+
+
+class ResolutionOutcome(str, Enum):
+    """Possible outcomes from the deterministic memory resolution engine."""
+
+    ACCEPTED_NEW = "accepted_new"
+    DUPLICATE = "duplicate"
+    UPDATED = "updated"
+    CONTEXTUAL_COEXISTENCE = "contextual_coexistence"
+    CONFLICT_PENDING_REVIEW = "conflict_pending_review"
+    UNCERTAIN_PENDING_REVIEW = "uncertain_pending_review"
+    REJECTED = "rejected"
+    RESOLVED_ACCEPTED = "resolved_accepted"
+
+
+class VersionStatus(str, Enum):
+    """Lifecycle status of a memory version."""
+
+    CURRENT = "current"
+    SUPERSEDED = "superseded"
+    RETRACTED = "retracted"
+
+
+class ExtractedFact(BaseModel):
+    """Structured atomic fact extracted from natural language."""
+
+    subject: str = Field(..., min_length=1)
+    predicate: str = Field(..., min_length=1)
+    value: str = Field(..., min_length=1)
+    context: dict[str, Any] = Field(default_factory=dict)
+    valid_from: datetime | None = None
+    valid_to: datetime | None = None
+    is_update_claim: bool = False
+    uncertainty_markers: list[str] = Field(default_factory=list)
+    confidence: float = Field(default=0.85, ge=0.0, le=1.0)
+    reasoning: str = ""
+
+
+class NormalizedFact(BaseModel):
+    """Normalized representation of an extracted fact ready for comparison."""
+
+    subject: str
+    predicate: str
+    value: str
+    subject_norm: str
+    predicate_norm: str
+    value_norm: str
+    context: dict[str, Any] = Field(default_factory=dict)
+    context_hash: str
+    canonical_key: str
+    canonical_text: str
+    valid_from: datetime | None = None
+    valid_to: datetime | None = None
+    is_update_claim: bool = False
+    uncertainty_markers: list[str] = Field(default_factory=list)
+    confidence: float = Field(ge=0.0, le=1.0)
+    reasoning: str = ""
+
+
+class CandidateMatch(BaseModel):
+    """Existing current memory version retrieved as a comparison candidate."""
+
+    memory_id: UUID
+    version_id: UUID
+    version_number: int
+    canonical_key: str
+    subject: str
+    predicate: str
+    value: str
+    subject_norm: str
+    predicate_norm: str
+    value_norm: str
+    context: dict[str, Any] = Field(default_factory=dict)
+    context_hash: str
+    valid_from: datetime | None = None
+    valid_to: datetime | None = None
+    recorded_at: datetime
+    confidence: float
+    similarity: float = Field(ge=0.0, le=1.0)
+    match_source: str = "vector"  # "exact_key", "subject_predicate", or "vector"
+
+
+class ResolutionDecision(BaseModel):
+    """Deterministic decision produced by the resolver."""
+
+    outcome: ResolutionOutcome
+    explanation: str
+    target_memory_id: UUID | None = None
+    target_version_id: UUID | None = None
+    comparison_details: dict[str, Any] = Field(default_factory=dict)
+    close_previous_valid_to: bool = False
+
+
+class IngestRequest(BaseModel):
+    """API request to ingest natural-language information."""
+
+    text: str = Field(..., min_length=1, description="Natural-language statement to process")
+    source_type: str = Field(default="user_input", description="Origin type of the statement")
+    source_label: str = Field(default="manual", description="Human-readable source identifier")
+    reliability_weight: float = Field(default=0.80, ge=0.0, le=1.0)
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class FactIngestionResult(BaseModel):
+    """Per-fact result returned after ingestion."""
+
+    observation_id: UUID
+    memory_id: UUID | None = None
+    version_id: UUID | None = None
+    outcome: ResolutionOutcome
+    explanation: str
+    fact: NormalizedFact
+    comparison_details: dict[str, Any] = Field(default_factory=dict)
+
+
+class IngestResponse(BaseModel):
+    """API response for an ingestion call."""
+
+    source_id: UUID
+    raw_input: str
+    results: list[FactIngestionResult]
+
+
+class MemoryVersionRecord(BaseModel):
+    """Stored version record returned by API/repository."""
+
+    id: UUID
+    memory_id: UUID
+    version_number: int
+    subject: str
+    predicate: str
+    value: str
+    context: dict[str, Any] = Field(default_factory=dict)
+    valid_from: datetime | None = None
+    valid_to: datetime | None = None
+    recorded_at: datetime
+    confidence: float
+    status: VersionStatus
+    supersedes_version_id: UUID | None = None
+    decision_reason: str
+    evidence_count: int = 0
+
+
+class MemorySummary(BaseModel):
+    """Current view of a logical memory."""
+
+    memory_id: UUID
+    canonical_key: str
+    subject: str
+    predicate: str
+    value: str
+    context: dict[str, Any] = Field(default_factory=dict)
+    version_number: int
+    valid_from: datetime | None = None
+    valid_to: datetime | None = None
+    recorded_at: datetime
+    confidence: float
+    evidence_count: int = 0
+    groups: list[str] = Field(default_factory=list)
+
+
+class ObservationRecord(BaseModel):
+    """Stored observation / conflict lab item."""
+
+    id: UUID
+    source_id: UUID
+    raw_statement: str
+    subject_norm: str
+    predicate_norm: str
+    value_norm: str
+    extracted_payload: dict[str, Any]
+    valid_from: datetime | None = None
+    valid_to: datetime | None = None
+    observed_at: datetime
+    extraction_confidence: float
+    outcome: ResolutionOutcome
+    target_memory_id: UUID | None = None
+    target_version_id: UUID | None = None
+    explanation: str
+    comparison_details: dict[str, Any] = Field(default_factory=dict)
+    reviewed_at: datetime | None = None
+    review_note: str | None = None
+
+
+class ResolveConflictRequest(BaseModel):
+    """Request to manually resolve a pending observation."""
+
+    action: str = Field(..., pattern="^(accept_as_update|accept_as_new|reject)$")
+    review_note: str = Field(default="")
+
+
+class RetrieveRequest(BaseModel):
+    """Query request for semantic and temporal memory retrieval."""
+
+    query: str = Field(..., min_length=1)
+    include_historical: bool = False
+    as_of: datetime | None = None
+    top_k: int = Field(default=8, ge=1, le=50)
+    synthesize_answer: bool = True
+
+
+class RetrievedMemoryItem(BaseModel):
+    """Single retrieved memory version with relevance score."""
+
+    memory_id: UUID
+    version_id: UUID
+    version_number: int
+    status: VersionStatus
+    subject: str
+    predicate: str
+    value: str
+    context: dict[str, Any] = Field(default_factory=dict)
+    valid_from: datetime | None = None
+    valid_to: datetime | None = None
+    recorded_at: datetime
+    confidence: float
+    similarity: float
+    evidence_count: int = 0
+
+
+class RetrieveResponse(BaseModel):
+    """Retrieval response with matched memories and optional grounded synthesis."""
+
+    query: str
+    include_historical: bool
+    as_of: datetime | None = None
+    items: list[RetrievedMemoryItem]
+    synthesized_answer: str | None = None
+
