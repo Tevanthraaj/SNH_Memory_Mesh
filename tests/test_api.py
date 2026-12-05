@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 
 from fastapi.testclient import TestClient
 
+from app.core.graph_engine import MemoryGraphEngine
 from app.core.pipeline import MemoryPipeline
 from app.core.retriever import MemoryRetriever
 from app.main import create_app
@@ -98,10 +99,12 @@ def test_api_ingest_explore_history_conflict_and_retrieve() -> None:
         }
     )
     embedder = StubEmbedder()
+    graph_engine = MemoryGraphEngine(repo)
     app = create_app(use_lifespan=False)
     app.state.repository = repo
+    app.state.graph_engine = graph_engine
     app.state.pipeline = MemoryPipeline(repo, extractor, embedder)
-    app.state.retriever = MemoryRetriever(repo, embedder, extractor)
+    app.state.retriever = MemoryRetriever(repo, embedder, extractor, graph_engine=graph_engine)
 
     client = TestClient(app)
 
@@ -146,4 +149,11 @@ def test_api_ingest_explore_history_conflict_and_retrieve() -> None:
 
     ret_hist = client.post("/api/retrieve", json={"query": "Service Auth session store", "include_historical": True}).json()
     assert len(ret_hist["items"]) == 2
+
+    # NetworkX subgraph inspection endpoint
+    graph_res = client.get(f"/api/memories/{mem_id}/graph?include_historical=true")
+    assert graph_res.status_code == 200
+    graph_data = graph_res.json()
+    assert len(graph_data["version_chain"]) == 2
+    assert len(graph_data["provenance"]) >= 1
 

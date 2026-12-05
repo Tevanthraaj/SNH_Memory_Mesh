@@ -1,14 +1,21 @@
 """Shared test fixtures and in-memory repository double."""
 
+from contextlib import contextmanager
+import copy
 from datetime import datetime, timezone
 import math
-from typing import Any
-from uuid import UUID, uuid4
+from typing import Any, Iterator
+from uuid import NAMESPACE_DNS, UUID, uuid4, uuid5
 
 import pytest
 
 from app.schemas.memory import (
     CandidateMatch,
+    GraphSnapshot,
+    GraphSnapshotEvidence,
+    GraphSnapshotGroup,
+    GraphSnapshotMemory,
+    GraphSnapshotVersion,
     MemorySummary,
     MemoryVersionRecord,
     NormalizedFact,
@@ -39,6 +46,33 @@ class InMemoryRepository:
         self.evidence: list[dict[str, Any]] = []
         self.observations: dict[UUID, dict[str, Any]] = {}
         self.groups: dict[str, set[UUID]] = {}
+        self.acquired_locks: list[str] = []
+
+    def acquire_fact_lock(self, canonical_key: str) -> None:
+        self.acquired_locks.append(canonical_key)
+
+    @contextmanager
+    def transaction(self) -> Iterator["InMemoryRepository"]:
+        snapshot = (
+            copy.deepcopy(self.sources),
+            copy.deepcopy(self.memories),
+            copy.deepcopy(self.versions),
+            copy.deepcopy(self.evidence),
+            copy.deepcopy(self.observations),
+            copy.deepcopy(self.groups),
+        )
+        try:
+            yield self
+        except Exception:
+            (
+                self.sources,
+                self.memories,
+                self.versions,
+                self.evidence,
+                self.observations,
+                self.groups,
+            ) = snapshot
+            raise
 
     def create_source(
         self,
@@ -68,42 +102,50 @@ class InMemoryRepository:
         similarity_threshold: float,
         limit: int = 10,
     ) -> list[CandidateMatch]:
-        results: dict[UUID, CandidateMatch] = {}
+        key_matches: list[CandidateMatch] = []
+        vec_matches: list[CandidateMatch] = []
+
         for ver in self.versions.values():
             if ver["status"] != VersionStatus.CURRENT.value:
                 continue
             mem = self.memories[ver["memory_id"]]
             sim = cosine_similarity(embedding, ver["embedding"])
-            match_source: str | None = None
+            cand_kwargs = dict(
+                memory_id=mem["id"],
+                version_id=ver["id"],
+                version_number=ver["version_number"],
+                canonical_key=mem["canonical_key"],
+                subject=ver["subject"],
+                predicate=ver["predicate"],
+                value=ver["value"],
+                subject_norm=mem["subject_norm"],
+                predicate_norm=mem["predicate_norm"],
+                value_norm=ver["value_norm"],
+                context=ver["context"],
+                context_hash=mem["context_hash"],
+                valid_from=ver["valid_from"],
+                valid_to=ver["valid_to"],
+                recorded_at=ver["recorded_at"],
+                confidence=ver["confidence"],
+                similarity=sim,
+            )
             if mem["canonical_key"] == canonical_key:
-                match_source = "exact_key"
+                key_matches.append(CandidateMatch(**cand_kwargs, match_source="exact_key"))
             elif mem["subject_norm"] == subject_norm and mem["predicate_norm"] == predicate_norm:
-                match_source = "subject_predicate"
+                key_matches.append(CandidateMatch(**cand_kwargs, match_source="subject_predicate"))
             elif sim >= similarity_threshold:
-                match_source = "vector"
+                vec_matches.append(CandidateMatch(**cand_kwargs, match_source="vector"))
 
-            if match_source is not None:
-                results[ver["id"]] = CandidateMatch(
-                    memory_id=mem["id"],
-                    version_id=ver["id"],
-                    version_number=ver["version_number"],
-                    canonical_key=mem["canonical_key"],
-                    subject=ver["subject"],
-                    predicate=ver["predicate"],
-                    value=ver["value"],
-                    subject_norm=mem["subject_norm"],
-                    predicate_norm=mem["predicate_norm"],
-                    value_norm=ver["value_norm"],
-                    context=ver["context"],
-                    context_hash=mem["context_hash"],
-                    valid_from=ver["valid_from"],
-                    valid_to=ver["valid_to"],
-                    recorded_at=ver["recorded_at"],
-                    confidence=ver["confidence"],
-                    similarity=sim,
-                    match_source=match_source,
-                )
-        return list(results.values())[:limit]
+        key_matches.sort(key=lambda c: (c.match_source != "exact_key", -c.similarity))
+        vec_matches.sort(key=lambda c: -c.similarity)
+
+        merged: dict[UUID, CandidateMatch] = {}
+        for c in key_matches[:limit]:
+            merged[c.version_id] = c
+        for c in vec_matches[:limit]:
+            if c.version_id not in merged:
+                merged[c.version_id] = c
+        return list(merged.values())
 
     def create_new_memory(
         self,
@@ -306,7 +348,7 @@ class InMemoryRepository:
                     continue
                 if v["valid_from"] is not None and v["valid_from"] > as_of:
                     continue
-                if v["valid_to"] is not None and v["valid_to"] < as_of:
+                if v["valid_to"] is not None and v["valid_to"] <= as_of:
                     continue
             elif not include_historical and v["status"] != VersionStatus.CURRENT.value:
                 continue
@@ -332,6 +374,72 @@ class InMemoryRepository:
             )
         items.sort(key=lambda i: i.similarity, reverse=True)
         return items[:top_k]
+
+    def load_graph_snapshot(self) -> GraphSnapshot:
+        memories = [
+            GraphSnapshotMemory(
+                memory_id=m["id"],
+                canonical_key=m["canonical_key"],
+                subject_norm=m["subject_norm"],
+                predicate_norm=m["predicate_norm"],
+                context=m["context"],
+            )
+            for m in self.memories.values()
+        ]
+        versions = [
+            GraphSnapshotVersion(
+                version_id=v["id"],
+                memory_id=v["memory_id"],
+                version_number=v["version_number"],
+                subject=v["subject"],
+                predicate=v["predicate"],
+                value=v["value"],
+                value_norm=v["value_norm"],
+                context=v["context"],
+                valid_from=v["valid_from"],
+                valid_to=v["valid_to"],
+                recorded_at=v["recorded_at"],
+                confidence=v["confidence"],
+                status=VersionStatus(v["status"]),
+                supersedes_version_id=v["supersedes_version_id"],
+            )
+            for v in self.versions.values()
+        ]
+        groups: list[GraphSnapshotGroup] = []
+        for gname, mem_ids in self.groups.items():
+            gid = uuid5(NAMESPACE_DNS, gname)
+            gtype = gname.split(":", 1)[0] if ":" in gname else "topic"
+            for mid in mem_ids:
+                groups.append(
+                    GraphSnapshotGroup(
+                        group_id=gid,
+                        name=gname,
+                        group_type=gtype,
+                        description=gname,
+                        memory_id=mid,
+                    )
+                )
+        evidence: list[GraphSnapshotEvidence] = []
+        for e in self.evidence:
+            src = self.sources[e["source_id"]]
+            evidence.append(
+                GraphSnapshotEvidence(
+                    evidence_id=e["id"],
+                    source_id=src["id"],
+                    source_type=src["source_type"],
+                    source_label=src["source_label"],
+                    reliability_weight=src["reliability_weight"],
+                    version_id=e["version_id"],
+                    excerpt=e["excerpt"],
+                    support_strength=e["support_strength"],
+                )
+            )
+        return GraphSnapshot(
+            memories=memories,
+            versions=versions,
+            groups=groups,
+            evidence=evidence,
+        )
 
 
 @pytest.fixture

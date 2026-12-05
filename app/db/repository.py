@@ -1,9 +1,10 @@
 """Transactional PostgreSQL + pgvector repository for MemoryMesh."""
 
+from contextlib import contextmanager
 from datetime import datetime
 import json
 import logging
-from typing import Any
+from typing import Any, Iterator
 from uuid import UUID
 
 from pgvector import Vector
@@ -13,6 +14,11 @@ from psycopg.rows import dict_row
 from app.db.connection import DatabaseManager
 from app.schemas.memory import (
     CandidateMatch,
+    GraphSnapshot,
+    GraphSnapshotEvidence,
+    GraphSnapshotGroup,
+    GraphSnapshotMemory,
+    GraphSnapshotVersion,
     MemorySummary,
     MemoryVersionRecord,
     NormalizedFact,
@@ -28,8 +34,50 @@ logger = logging.getLogger(__name__)
 class MemoryRepository:
     """Single source of truth persistence layer backed by Supabase PostgreSQL."""
 
-    def __init__(self, db: DatabaseManager) -> None:
+    def __init__(
+        self,
+        db: DatabaseManager,
+        bound_conn: psycopg.Connection | None = None,
+    ) -> None:
         self._db = db
+        self._bound_conn = bound_conn
+
+    @contextmanager
+    def transaction(self) -> Iterator["MemoryRepository"]:
+        """Yield a transaction-scoped repository sharing one PostgreSQL connection."""
+        if self._bound_conn is not None:
+            yield self
+            return
+        with self._db.connection() as conn:
+            with conn.transaction():
+                yield MemoryRepository(self._db, bound_conn=conn)
+
+    @contextmanager
+    def _tx(self) -> Iterator[psycopg.Connection]:
+        """Start a standalone transaction or a nested savepoint on the bound connection."""
+        if self._bound_conn is not None:
+            with self._bound_conn.transaction():
+                yield self._bound_conn
+            return
+        with self._db.connection() as conn:
+            with conn.transaction():
+                yield conn
+
+    @contextmanager
+    def _read_conn(self) -> Iterator[psycopg.Connection]:
+        """Use the transaction-bound connection if scoped, else acquire from the pool."""
+        if self._bound_conn is not None:
+            yield self._bound_conn
+            return
+        with self._db.connection() as conn:
+            yield conn
+
+    def acquire_fact_lock(self, canonical_key: str) -> None:
+        """Acquire a PostgreSQL transaction-level advisory lock scoped to a logical fact's canonical_key."""
+        if self._bound_conn is None:
+            raise RuntimeError("acquire_fact_lock must be called inside a repository transaction.")
+        lock_id = int.from_bytes(bytes.fromhex(canonical_key[:16]), byteorder="big", signed=True)
+        self._bound_conn.execute("SELECT pg_advisory_xact_lock(%s)", (lock_id,))
 
     def create_source(
         self,
@@ -40,24 +88,23 @@ class MemoryRepository:
         metadata: dict[str, Any] | None = None,
     ) -> UUID:
         """Persist an incoming source record."""
-        with self._db.connection() as conn:
-            with conn.transaction():
-                row = conn.execute(
-                    """
-                    INSERT INTO sources (source_type, source_label, raw_input, reliability_weight, metadata)
-                    VALUES (%s, %s, %s, %s, %s::jsonb)
-                    RETURNING id
-                    """,
-                    (
-                        source_type,
-                        source_label,
-                        raw_input,
-                        reliability_weight,
-                        json.dumps(metadata or {}),
-                    ),
-                ).fetchone()
-                assert row is not None
-                return row[0]
+        with self._tx() as conn:
+            row = conn.execute(
+                """
+                INSERT INTO sources (source_type, source_label, raw_input, reliability_weight, metadata)
+                VALUES (%s, %s, %s, %s, %s::jsonb)
+                RETURNING id
+                """,
+                (
+                    source_type,
+                    source_label,
+                    raw_input,
+                    reliability_weight,
+                    json.dumps(metadata or {}),
+                ),
+            ).fetchone()
+            assert row is not None
+            return row[0]
 
     def find_candidates(
         self,
@@ -72,7 +119,7 @@ class MemoryRepository:
         vec = Vector(embedding)
         candidates_by_version: dict[UUID, CandidateMatch] = {}
 
-        with self._db.connection() as conn:
+        with self._read_conn() as conn:
             with conn.cursor(row_factory=dict_row) as cur:
                 # 1. Exact key + same subject/predicate matches
                 cur.execute(
@@ -242,61 +289,60 @@ class MemoryRepository:
         """Create a new logical memory, its version 1, provenance, and group links."""
         vec = Vector(embedding)
         ctx_json = json.dumps(fact.context)
-        with self._db.connection() as conn:
-            with conn.transaction():
-                mem_row = conn.execute(
-                    """
-                    INSERT INTO memories (subject_norm, predicate_norm, context_hash, context, canonical_key)
-                    VALUES (%s, %s, %s, %s::jsonb, %s)
-                    RETURNING id
-                    """,
-                    (
-                        fact.subject_norm,
-                        fact.predicate_norm,
-                        fact.context_hash,
-                        ctx_json,
-                        fact.canonical_key,
-                    ),
-                ).fetchone()
-                assert mem_row is not None
-                memory_id = mem_row[0]
+        with self._tx() as conn:
+            mem_row = conn.execute(
+                """
+                INSERT INTO memories (subject_norm, predicate_norm, context_hash, context, canonical_key)
+                VALUES (%s, %s, %s, %s::jsonb, %s)
+                RETURNING id
+                """,
+                (
+                    fact.subject_norm,
+                    fact.predicate_norm,
+                    fact.context_hash,
+                    ctx_json,
+                    fact.canonical_key,
+                ),
+            ).fetchone()
+            assert mem_row is not None
+            memory_id = mem_row[0]
 
-                ver_row = conn.execute(
-                    """
-                    INSERT INTO memory_versions (
-                        memory_id, version_number, subject, predicate, value, value_norm,
-                        context, valid_from, valid_to, confidence, status, embedding,
-                        supersedes_version_id, decision_reason
-                    )
-                    VALUES (%s, 1, %s, %s, %s, %s, %s::jsonb, %s, %s, %s, 'current', %s::vector, NULL, %s)
-                    RETURNING id
-                    """,
-                    (
-                        memory_id,
-                        fact.subject,
-                        fact.predicate,
-                        fact.value,
-                        fact.value_norm,
-                        ctx_json,
-                        fact.valid_from,
-                        fact.valid_to,
-                        fact.confidence,
-                        vec,
-                        decision_reason,
-                    ),
-                ).fetchone()
-                assert ver_row is not None
-                version_id = ver_row[0]
-
-                conn.execute(
-                    """
-                    INSERT INTO version_evidence (version_id, source_id, excerpt, support_strength)
-                    VALUES (%s, %s, %s, %s)
-                    """,
-                    (version_id, source_id, excerpt, support_strength),
+            ver_row = conn.execute(
+                """
+                INSERT INTO memory_versions (
+                    memory_id, version_number, subject, predicate, value, value_norm,
+                    context, valid_from, valid_to, confidence, status, embedding,
+                    supersedes_version_id, decision_reason
                 )
-                self._ensure_default_groups(conn, memory_id, fact)
-                return memory_id, version_id
+                VALUES (%s, 1, %s, %s, %s, %s, %s::jsonb, %s, %s, %s, 'current', %s::vector, NULL, %s)
+                RETURNING id
+                """,
+                (
+                    memory_id,
+                    fact.subject,
+                    fact.predicate,
+                    fact.value,
+                    fact.value_norm,
+                    ctx_json,
+                    fact.valid_from,
+                    fact.valid_to,
+                    fact.confidence,
+                    vec,
+                    decision_reason,
+                ),
+            ).fetchone()
+            assert ver_row is not None
+            version_id = ver_row[0]
+
+            conn.execute(
+                """
+                INSERT INTO version_evidence (version_id, source_id, excerpt, support_strength)
+                VALUES (%s, %s, %s, %s)
+                """,
+                (version_id, source_id, excerpt, support_strength),
+            )
+            self._ensure_default_groups(conn, memory_id, fact)
+            return memory_id, version_id
 
     def attach_evidence_to_version(
         self,
@@ -306,15 +352,14 @@ class MemoryRepository:
         support_strength: float,
     ) -> None:
         """Attach additional provenance/evidence to an existing version on duplicate detection."""
-        with self._db.connection() as conn:
-            with conn.transaction():
-                conn.execute(
-                    """
-                    INSERT INTO version_evidence (version_id, source_id, excerpt, support_strength)
-                    VALUES (%s, %s, %s, %s)
-                    """,
-                    (version_id, source_id, excerpt, support_strength),
-                )
+        with self._tx() as conn:
+            conn.execute(
+                """
+                INSERT INTO version_evidence (version_id, source_id, excerpt, support_strength)
+                VALUES (%s, %s, %s, %s)
+                """,
+                (version_id, source_id, excerpt, support_strength),
+            )
 
     def create_new_version(
         self,
@@ -330,76 +375,75 @@ class MemoryRepository:
         """Supersede the current version and insert version_number + 1 under the same memory_id."""
         vec = Vector(embedding)
         ctx_json = json.dumps(fact.context)
-        with self._db.connection() as conn:
-            with conn.transaction():
-                prev_row = conn.execute(
-                    """
-                    SELECT id, version_number, valid_to
-                    FROM memory_versions
-                    WHERE memory_id = %s AND status = 'current'
-                    FOR UPDATE
-                    """,
-                    (memory_id,),
-                ).fetchone()
-                if prev_row is None:
-                    raise ValueError(f"No current version found for memory_id={memory_id}")
+        with self._tx() as conn:
+            prev_row = conn.execute(
+                """
+                SELECT id, version_number, valid_to
+                FROM memory_versions
+                WHERE memory_id = %s AND status = 'current'
+                FOR UPDATE
+                """,
+                (memory_id,),
+            ).fetchone()
+            if prev_row is None:
+                raise ValueError(f"No current version found for memory_id={memory_id}")
 
-                prev_version_id, prev_version_num, prev_valid_to = prev_row
-                next_valid_to = prev_valid_to
-                if close_previous_valid_to and prev_valid_to is None:
-                    next_valid_to = fact.valid_from or datetime.now().astimezone()
+            prev_version_id, prev_version_num, prev_valid_to = prev_row
+            next_valid_to = prev_valid_to
+            if close_previous_valid_to and prev_valid_to is None:
+                next_valid_to = fact.valid_from or datetime.now().astimezone()
 
-                conn.execute(
-                    """
-                    UPDATE memory_versions
-                    SET status = 'superseded',
-                        valid_to = %s
-                    WHERE id = %s
-                    """,
-                    (next_valid_to, prev_version_id),
+            conn.execute(
+                """
+                UPDATE memory_versions
+                SET status = 'superseded',
+                    valid_to = %s
+                WHERE id = %s
+                """,
+                (next_valid_to, prev_version_id),
+            )
+
+            new_ver_row = conn.execute(
+                """
+                INSERT INTO memory_versions (
+                    memory_id, version_number, subject, predicate, value, value_norm,
+                    context, valid_from, valid_to, confidence, status, embedding,
+                    supersedes_version_id, decision_reason
                 )
+                VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s, 'current', %s::vector, %s, %s)
+                RETURNING id
+                """,
+                (
+                    memory_id,
+                    prev_version_num + 1,
+                    fact.subject,
+                    fact.predicate,
+                    fact.value,
+                    fact.value_norm,
+                    ctx_json,
+                    fact.valid_from,
+                    fact.valid_to,
+                    fact.confidence,
+                    vec,
+                    prev_version_id,
+                    decision_reason,
+                ),
+            ).fetchone()
+            assert new_ver_row is not None
+            new_version_id = new_ver_row[0]
 
-                new_ver_row = conn.execute(
-                    """
-                    INSERT INTO memory_versions (
-                        memory_id, version_number, subject, predicate, value, value_norm,
-                        context, valid_from, valid_to, confidence, status, embedding,
-                        supersedes_version_id, decision_reason
-                    )
-                    VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s, 'current', %s::vector, %s, %s)
-                    RETURNING id
-                    """,
-                    (
-                        memory_id,
-                        prev_version_num + 1,
-                        fact.subject,
-                        fact.predicate,
-                        fact.value,
-                        fact.value_norm,
-                        ctx_json,
-                        fact.valid_from,
-                        fact.valid_to,
-                        fact.confidence,
-                        vec,
-                        prev_version_id,
-                        decision_reason,
-                    ),
-                ).fetchone()
-                assert new_ver_row is not None
-                new_version_id = new_ver_row[0]
-
-                conn.execute(
-                    """
-                    INSERT INTO version_evidence (version_id, source_id, excerpt, support_strength)
-                    VALUES (%s, %s, %s, %s)
-                    """,
-                    (new_version_id, source_id, excerpt, support_strength),
-                )
-                conn.execute(
-                    "UPDATE memories SET updated_at = now() WHERE id = %s",
-                    (memory_id,),
-                )
-                return new_version_id
+            conn.execute(
+                """
+                INSERT INTO version_evidence (version_id, source_id, excerpt, support_strength)
+                VALUES (%s, %s, %s, %s)
+                """,
+                (new_version_id, source_id, excerpt, support_strength),
+            )
+            conn.execute(
+                "UPDATE memories SET updated_at = now() WHERE id = %s",
+                (memory_id,),
+            )
+            return new_version_id
 
     def record_observation(
         self,
@@ -415,39 +459,38 @@ class MemoryRepository:
     ) -> UUID:
         """Persist an observation record for auditability and Conflict Lab review."""
         vec = Vector(embedding)
-        with self._db.connection() as conn:
-            with conn.transaction():
-                row = conn.execute(
-                    """
-                    INSERT INTO observations (
-                        source_id, raw_statement, subject_norm, predicate_norm, value_norm,
-                        extracted_payload, valid_from, valid_to, extraction_confidence,
-                        embedding, outcome, target_memory_id, target_version_id,
-                        explanation, comparison_details
-                    )
-                    VALUES (%s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s, %s::vector, %s, %s, %s, %s, %s::jsonb)
-                    RETURNING id
-                    """,
-                    (
-                        source_id,
-                        raw_statement,
-                        fact.subject_norm,
-                        fact.predicate_norm,
-                        fact.value_norm,
-                        fact.model_dump_json(),
-                        fact.valid_from,
-                        fact.valid_to,
-                        fact.confidence,
-                        vec,
-                        outcome.value,
-                        target_memory_id,
-                        target_version_id,
-                        explanation,
-                        json.dumps(comparison_details),
-                    ),
-                ).fetchone()
-                assert row is not None
-                return row[0]
+        with self._tx() as conn:
+            row = conn.execute(
+                """
+                INSERT INTO observations (
+                    source_id, raw_statement, subject_norm, predicate_norm, value_norm,
+                    extracted_payload, valid_from, valid_to, extraction_confidence,
+                    embedding, outcome, target_memory_id, target_version_id,
+                    explanation, comparison_details
+                )
+                VALUES (%s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s, %s::vector, %s, %s, %s, %s, %s::jsonb)
+                RETURNING id
+                """,
+                (
+                    source_id,
+                    raw_statement,
+                    fact.subject_norm,
+                    fact.predicate_norm,
+                    fact.value_norm,
+                    fact.model_dump_json(),
+                    fact.valid_from,
+                    fact.valid_to,
+                    fact.confidence,
+                    vec,
+                    outcome.value,
+                    target_memory_id,
+                    target_version_id,
+                    explanation,
+                    json.dumps(comparison_details),
+                ),
+            ).fetchone()
+            assert row is not None
+            return row[0]
 
     def list_current_memories(
         self,
@@ -593,11 +636,15 @@ class MemoryRepository:
                 return [self._row_to_observation(r) for r in cur.fetchall()]
 
     def get_observation(self, observation_id: UUID) -> ObservationRecord | None:
-        """Fetch a single observation by ID."""
-        with self._db.connection() as conn:
+        """Fetch an observation, locking its row when inside a transaction."""
+
+        # A transaction-bound repository locks the row until its transaction ends.
+        lock_clause = "FOR UPDATE" if self._bound_conn is not None else ""
+
+        with self._read_conn() as conn:
             with conn.cursor(row_factory=dict_row) as cur:
                 cur.execute(
-                    """
+                    f"""
                     SELECT
                         id, source_id, raw_statement, subject_norm, predicate_norm, value_norm,
                         extracted_payload, valid_from, valid_to, observed_at,
@@ -605,6 +652,7 @@ class MemoryRepository:
                         explanation, comparison_details, reviewed_at, review_note
                     FROM observations
                     WHERE id = %s
+                    {lock_clause}
                     """,
                     (observation_id,),
                 )
@@ -612,14 +660,17 @@ class MemoryRepository:
                 return self._row_to_observation(row) if row else None
 
     def get_observation_embedding(self, observation_id: UUID) -> list[float] | None:
-        """Fetch the stored embedding vector for an observation."""
-        with self._db.connection() as conn:
+        """Fetch an observation embedding using the active transaction connection."""
+
+        with self._read_conn() as conn:
             row = conn.execute(
                 "SELECT embedding FROM observations WHERE id = %s",
                 (observation_id,),
             ).fetchone()
+
             if row is None or row[0] is None:
                 return None
+
             return list(row[0])
 
     def mark_observation_reviewed(
@@ -630,37 +681,47 @@ class MemoryRepository:
         target_version_id: UUID | None,
         review_note: str,
     ) -> ObservationRecord:
-        """Update an observation after manual review in the Conflict Lab."""
-        with self._db.connection() as conn:
-            with conn.transaction():
-                with conn.cursor(row_factory=dict_row) as cur:
-                    cur.execute(
-                        """
-                        UPDATE observations
-                        SET outcome = %s,
-                            target_memory_id = COALESCE(%s, target_memory_id),
-                            target_version_id = COALESCE(%s, target_version_id),
-                            reviewed_at = now(),
-                            review_note = %s
-                        WHERE id = %s
-                        RETURNING
-                            id, source_id, raw_statement, subject_norm, predicate_norm, value_norm,
-                            extracted_payload, valid_from, valid_to, observed_at,
-                            extraction_confidence, outcome, target_memory_id, target_version_id,
-                            explanation, comparison_details, reviewed_at, review_note
-                        """,
-                        (
-                            new_outcome.value,
-                            target_memory_id,
-                            target_version_id,
-                            review_note,
-                            observation_id,
-                        ),
+        """Update an observation only if it is still pending review."""
+
+        with self._tx() as conn:
+            with conn.cursor(row_factory=dict_row) as cur:
+                cur.execute(
+                    """
+                    UPDATE observations
+                    SET outcome = %s,
+                        target_memory_id = COALESCE(%s, target_memory_id),
+                        target_version_id = COALESCE(%s, target_version_id),
+                        reviewed_at = now(),
+                        review_note = %s
+                    WHERE id = %s
+                      AND outcome IN (
+                          'conflict_pending_review',
+                          'uncertain_pending_review'
+                      )
+                    RETURNING
+                        id, source_id, raw_statement, subject_norm, predicate_norm, value_norm,
+                        extracted_payload, valid_from, valid_to, observed_at,
+                        extraction_confidence, outcome, target_memory_id, target_version_id,
+                        explanation, comparison_details, reviewed_at, review_note
+                    """,
+                    (
+                        new_outcome.value,
+                        target_memory_id,
+                        target_version_id,
+                        review_note,
+                        observation_id,
+                    ),
+                )
+
+                row = cur.fetchone()
+
+                if row is None:
+                    raise ValueError(
+                        f"Observation {observation_id} was not found "
+                        "or is no longer pending review."
                     )
-                    row = cur.fetchone()
-                    if row is None:
-                        raise ValueError(f"Observation {observation_id} not found.")
-                    return self._row_to_observation(row)
+
+                return self._row_to_observation(row)
 
     def search_memories(
         self,
@@ -679,7 +740,7 @@ class MemoryRepository:
             params.append(as_of)
             filters.append("(mv.valid_from IS NULL OR mv.valid_from <= %s)")
             params.append(as_of)
-            filters.append("(mv.valid_to IS NULL OR mv.valid_to >= %s)")
+            filters.append("(mv.valid_to IS NULL OR mv.valid_to > %s)")
             params.append(as_of)
         elif not include_historical:
             filters.append("mv.status = 'current'")
@@ -755,6 +816,105 @@ class MemoryRepository:
                     """
                 )
                 return list(cur.fetchall())
+
+    def load_graph_snapshot(self) -> GraphSnapshot:
+        """Load persisted memories, versions, groups, and provenance for NetworkX graph construction."""
+        with self._db.connection() as conn:
+            with conn.cursor(row_factory=dict_row) as cur:
+                cur.execute(
+                    """
+                    SELECT id AS memory_id, canonical_key, subject_norm, predicate_norm, context
+                    FROM memories
+                    """
+                )
+                memories = [
+                    GraphSnapshotMemory(
+                        memory_id=r["memory_id"],
+                        canonical_key=r["canonical_key"],
+                        subject_norm=r["subject_norm"],
+                        predicate_norm=r["predicate_norm"],
+                        context=r["context"] or {},
+                    )
+                    for r in cur.fetchall()
+                ]
+
+                cur.execute(
+                    """
+                    SELECT
+                        id AS version_id, memory_id, version_number, subject, predicate,
+                        value, value_norm, context, valid_from, valid_to, recorded_at,
+                        confidence, status, supersedes_version_id
+                    FROM memory_versions
+                    """
+                )
+                versions = [
+                    GraphSnapshotVersion(
+                        version_id=r["version_id"],
+                        memory_id=r["memory_id"],
+                        version_number=r["version_number"],
+                        subject=r["subject"],
+                        predicate=r["predicate"],
+                        value=r["value"],
+                        value_norm=r["value_norm"],
+                        context=r["context"] or {},
+                        valid_from=r["valid_from"],
+                        valid_to=r["valid_to"],
+                        recorded_at=r["recorded_at"],
+                        confidence=float(r["confidence"]),
+                        status=VersionStatus(r["status"]),
+                        supersedes_version_id=r["supersedes_version_id"],
+                    )
+                    for r in cur.fetchall()
+                ]
+
+                cur.execute(
+                    """
+                    SELECT mg.id AS group_id, mg.name, mg.group_type, mg.description, mgi.memory_id
+                    FROM memory_groups mg
+                    JOIN memory_group_items mgi ON mgi.group_id = mg.id
+                    """
+                )
+                groups = [
+                    GraphSnapshotGroup(
+                        group_id=r["group_id"],
+                        name=r["name"],
+                        group_type=r["group_type"],
+                        description=r["description"] or "",
+                        memory_id=r["memory_id"],
+                    )
+                    for r in cur.fetchall()
+                ]
+
+                cur.execute(
+                    """
+                    SELECT
+                        ve.id AS evidence_id,
+                        s.id AS source_id, s.source_type, s.source_label, s.reliability_weight,
+                        ve.version_id, ve.excerpt, ve.support_strength
+                    FROM version_evidence ve
+                    JOIN sources s ON s.id = ve.source_id
+                    """
+                )
+                evidence = [
+                    GraphSnapshotEvidence(
+                        evidence_id=r["evidence_id"],
+                        source_id=r["source_id"],
+                        source_type=r["source_type"],
+                        source_label=r["source_label"],
+                        reliability_weight=float(r["reliability_weight"]),
+                        version_id=r["version_id"],
+                        excerpt=r["excerpt"] or "",
+                        support_strength=float(r["support_strength"]),
+                    )
+                    for r in cur.fetchall()
+                ]
+
+        return GraphSnapshot(
+            memories=memories,
+            versions=versions,
+            groups=groups,
+            evidence=evidence,
+        )
 
     @staticmethod
     def _row_to_observation(r: dict[str, Any]) -> ObservationRecord:

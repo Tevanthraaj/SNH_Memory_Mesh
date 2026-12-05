@@ -16,7 +16,7 @@ class Settings(BaseSettings):
 
     database_url: str = ""
     groq_api_key: str = ""
-    groq_model: str = "llama-3.3-70b-versatile"
+    groq_model: str = "openai/gpt-oss-120b"
     embedding_model: str = "sentence-transformers/all-MiniLM-L6-v2"
     embedding_dimension: int = 384
     api_base_url: str = "http://127.0.0.1:8000"

@@ -143,3 +143,116 @@ def test_uncertain_observation_queued_without_mutating_memory(fake_repo: InMemor
     assert d.outcome == ResolutionOutcome.UNCERTAIN_PENDING_REVIEW
     assert len(fake_repo.memories) == 0
 
+
+def test_ingest_rolls_back_atomically_on_partial_failure(fake_repo: InMemoryRepository) -> None:
+    import pytest
+    from app.core.graph_engine import MemoryGraphEngine
+    from app.core.pipeline import MemoryPipeline
+    from app.schemas.memory import IngestRequest
+    from tests.test_retriever import StubEmbedder, StubExtractor
+
+    s1 = "Billing Service uses Stripe."
+    extractor = StubExtractor(
+        {s1: [ExtractedFact(subject="Billing Service", predicate="uses", value="Stripe", confidence=0.9)]}
+    )
+    engine = MemoryGraphEngine(fake_repo)
+    invalidations = 0
+    orig_invalidate = engine.invalidate_cache
+
+    def track_invalidate() -> None:
+        nonlocal invalidations
+        invalidations += 1
+        orig_invalidate()
+
+    engine.invalidate_cache = track_invalidate  # type: ignore[method-assign]
+
+    def failing_record_observation(*args, **kwargs):
+        raise RuntimeError("Simulated DB failure after create_new_memory")
+
+    fake_repo.record_observation = failing_record_observation  # type: ignore[method-assign]
+    pipeline = MemoryPipeline(fake_repo, extractor, StubEmbedder(), graph_engine=engine)
+
+    with pytest.raises(RuntimeError, match="Simulated DB failure"):
+        pipeline.ingest(IngestRequest(text=s1))
+
+    # Entire ingestion unit-of-work rolled back cleanly
+    assert len(fake_repo.sources) == 0
+    assert len(fake_repo.memories) == 0
+    assert len(fake_repo.versions) == 0
+    assert len(fake_repo.evidence) == 0
+    assert invalidations == 0
+
+
+def test_comparator_handles_merged_candidates_up_to_2x_limit(fake_repo: InMemoryRepository) -> None:
+    from app.config import Settings
+
+    settings = Settings(candidate_limit=2, candidate_similarity_threshold=0.0)
+    comparator = MemoryComparator(fake_repo, settings=settings)
+
+    s1 = fake_repo.create_source("doc", "d1", "raw", 0.9)
+    # 2 contextual subject_predicate matches + 2 vector-only matches
+    for idx, env in enumerate(["prod", "staging"]):
+        f = normalize_fact(
+            ExtractedFact(
+                subject="Gateway",
+                predicate="port",
+                value=str(8000 + idx),
+                context={"env": env},
+                confidence=0.9,
+            )
+        )
+        fake_repo.create_new_memory(f, _fake_embed(f.canonical_text), s1, "raw", 0.9, "new")
+
+    for idx in range(2):
+        f = normalize_fact(
+            ExtractedFact(
+                subject=f"Gateway Node {idx}",
+                predicate="listen_port",
+                value="9000",
+                confidence=0.9,
+            )
+        )
+        fake_repo.create_new_memory(f, _fake_embed(f.canonical_text), s1, "raw", 0.9, "new")
+
+    query_fact = normalize_fact(
+        ExtractedFact(subject="Gateway", predicate="port", value="8080", context={"env": "qa"}, confidence=0.9)
+    )
+    candidates = comparator.retrieve_candidates(query_fact, _fake_embed(query_fact.canonical_text))
+    assert len(candidates) == 4  # 2 from key/sp + 2 from vector
+    assert candidates[0].match_source == "subject_predicate"
+    assert candidates[1].match_source == "subject_predicate"
+    assert candidates[2].match_source == "vector"
+    assert candidates[3].match_source == "vector"
+
+
+def test_advisory_locks_acquired_in_sorted_order_before_candidate_retrieval(fake_repo: InMemoryRepository) -> None:
+    from app.core.pipeline import MemoryPipeline
+    from app.schemas.memory import IngestRequest
+    from tests.test_retriever import StubEmbedder, StubExtractor
+
+    text = "Service X uses Postgres in prod and SQLite in local."
+    f_prod = ExtractedFact(subject="Service X", predicate="uses_db", value="Postgres", context={"env": "prod"}, confidence=0.9)
+    f_local = ExtractedFact(subject="Service X", predicate="uses_db", value="SQLite", context={"env": "local"}, confidence=0.9)
+    extractor = StubExtractor({text: [f_prod, f_local]})
+
+    observed_lock_count_during_find = None
+    orig_find = fake_repo.find_candidates
+
+    def spy_find(*args, **kwargs):
+        nonlocal observed_lock_count_during_find
+        if observed_lock_count_during_find is None:
+            observed_lock_count_during_find = len(fake_repo.acquired_locks)
+        return orig_find(*args, **kwargs)
+
+    fake_repo.find_candidates = spy_find  # type: ignore[method-assign]
+    pipeline = MemoryPipeline(fake_repo, extractor, StubEmbedder())
+    pipeline.ingest(IngestRequest(text=text))
+
+    k_prod = normalize_fact(f_prod).canonical_key
+    k_local = normalize_fact(f_local).canonical_key
+    assert k_prod != k_local  # Different contexts use distinct advisory lock keys
+    assert observed_lock_count_during_find == 2  # Both locks acquired BEFORE candidate retrieval
+    assert fake_repo.acquired_locks == sorted([k_prod, k_local])
+
+
+

@@ -13,6 +13,7 @@ from app.api.routes_retrieve import router as retrieve_router
 from app.config import configure_logging, get_settings
 from app.core.embedder import LocalEmbedder
 from app.core.extractor import GroqExtractor
+from app.core.graph_engine import MemoryGraphEngine
 from app.core.pipeline import MemoryPipeline
 from app.core.retriever import MemoryRetriever
 from app.db.connection import DatabaseManager
@@ -38,11 +39,19 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     extractor = GroqExtractor(settings)
     repo = MemoryRepository(db)
-    pipeline = MemoryPipeline(repo=repo, extractor=extractor, embedder=embedder, settings=settings)
-    retriever = MemoryRetriever(store=repo, embedder=embedder, synthesizer=extractor)
+    graph_engine = MemoryGraphEngine(repo)
+    pipeline = MemoryPipeline(
+        repo=repo,
+        extractor=extractor,
+        embedder=embedder,
+        settings=settings,
+        graph_engine=graph_engine,
+    )
+    retriever = MemoryRetriever(store=repo, embedder=embedder, synthesizer=extractor, graph_engine=graph_engine)
 
     app.state.db = db
     app.state.repository = repo
+    app.state.graph_engine = graph_engine
     app.state.pipeline = pipeline
     app.state.retriever = retriever
 

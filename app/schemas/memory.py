@@ -197,6 +197,89 @@ class ResolveConflictRequest(BaseModel):
     review_note: str = Field(default="")
 
 
+class GraphSnapshotMemory(BaseModel):
+    """Logical memory node data loaded from PostgreSQL."""
+
+    memory_id: UUID
+    canonical_key: str
+    subject_norm: str
+    predicate_norm: str
+    context: dict[str, Any] = Field(default_factory=dict)
+
+
+class GraphSnapshotVersion(BaseModel):
+    """Memory version node data loaded from PostgreSQL."""
+
+    version_id: UUID
+    memory_id: UUID
+    version_number: int
+    subject: str
+    predicate: str
+    value: str
+    value_norm: str
+    context: dict[str, Any] = Field(default_factory=dict)
+    valid_from: datetime | None = None
+    valid_to: datetime | None = None
+    recorded_at: datetime
+    confidence: float
+    status: VersionStatus
+    supersedes_version_id: UUID | None = None
+
+
+class GraphSnapshotGroup(BaseModel):
+    """Memory group membership loaded from PostgreSQL."""
+
+    group_id: UUID
+    name: str
+    group_type: str
+    description: str = ""
+    memory_id: UUID
+
+
+class GraphSnapshotEvidence(BaseModel):
+    """Provenance link between a source and a memory version."""
+
+    evidence_id: UUID | None = None
+    source_id: UUID
+    source_type: str
+    source_label: str
+    reliability_weight: float
+    version_id: UUID
+    excerpt: str = ""
+    support_strength: float
+
+
+class GraphSnapshot(BaseModel):
+    """Complete derived snapshot from PostgreSQL for NetworkX graph construction."""
+
+    memories: list[GraphSnapshotMemory] = Field(default_factory=list)
+    versions: list[GraphSnapshotVersion] = Field(default_factory=list)
+    groups: list[GraphSnapshotGroup] = Field(default_factory=list)
+    evidence: list[GraphSnapshotEvidence] = Field(default_factory=list)
+
+
+class GraphPath(BaseModel):
+    """Human-readable relationship path discovered by NetworkX traversal."""
+
+    target_memory_id: UUID
+    relations: list[str] = Field(default_factory=list)
+    node_path: list[str] = Field(default_factory=list)
+    description: str
+
+
+class GraphSubgraphResponse(BaseModel):
+    """Structured graph inspection response for a memory or entity."""
+
+    root_id: str
+    include_historical: bool = False
+    as_of: datetime | None = None
+    connected_memories: list["RetrievedMemoryItem"] = Field(default_factory=list)
+    paths: list[GraphPath] = Field(default_factory=list)
+    provenance: list[dict[str, Any]] = Field(default_factory=list)
+    version_chain: list[dict[str, Any]] = Field(default_factory=list)
+    integrity_warnings: list[str] = Field(default_factory=list)
+
+
 class RetrieveRequest(BaseModel):
     """Query request for semantic and temporal memory retrieval."""
 
@@ -205,6 +288,8 @@ class RetrieveRequest(BaseModel):
     as_of: datetime | None = None
     top_k: int = Field(default=8, ge=1, le=50)
     synthesize_answer: bool = True
+    use_graph_expansion: bool = True
+    graph_hops: int = Field(default=1, ge=1, le=3)
 
 
 class RetrievedMemoryItem(BaseModel):
@@ -224,6 +309,7 @@ class RetrievedMemoryItem(BaseModel):
     confidence: float
     similarity: float
     evidence_count: int = 0
+    retrieval_source: str = "vector"  # "vector" or "graph"
 
 
 class RetrieveResponse(BaseModel):
@@ -233,5 +319,7 @@ class RetrieveResponse(BaseModel):
     include_historical: bool
     as_of: datetime | None = None
     items: list[RetrievedMemoryItem]
+    graph_paths: list[GraphPath] = Field(default_factory=list)
+    integrity_warnings: list[str] = Field(default_factory=list)
     synthesized_answer: str | None = None
 

@@ -256,6 +256,19 @@ with tabs[3]:
                         f"Valid From: `{v.get('valid_from')}` | Valid To: `{v.get('valid_to')}` | "
                         f"Recorded: `{v['recorded_at']}`"
                     )
+            with st.expander("NetworkX Graph Relationships & Provenance"):
+                subgraph = api_get(f"/api/memories/{target_id}/graph", params={"max_hops": 1, "include_historical": True})
+                st.write("**Provenance Sources (SUPPORTS):**")
+                if subgraph.get("provenance"):
+                    st.dataframe(subgraph["provenance"], use_container_width=True)
+                else:
+                    st.caption("No provenance links found.")
+                st.write("**Connected Memories:**")
+                if subgraph.get("paths"):
+                    for p in subgraph["paths"]:
+                        st.markdown(f"- `{p['target_memory_id']}` via `{p['description']}`")
+                else:
+                    st.caption("No connected memories discovered.")
     except Exception as exc:
         st.error(f"Failed to load version history: {exc}")
 
@@ -269,9 +282,11 @@ with tabs[4]:
         c1, c2, c3 = st.columns(3)
         with c1:
             include_hist = st.checkbox("Include historical (superseded) versions", value=False)
+            use_graph = st.checkbox("Use NetworkX graph expansion", value=True)
         with c2:
             use_as_of = st.checkbox("Point-in-time query (as_of)", value=False)
             as_of_dt = st.text_input("As-of ISO timestamp (UTC)", value=datetime.now(timezone.utc).isoformat()) if use_as_of else None
+            graph_hops = st.slider("Graph hops", min_value=1, max_value=3, value=1)
         with c3:
             top_k = st.slider("Top K results", min_value=1, max_value=25, value=8)
             synthesize = st.checkbox("Synthesize grounded answer via Groq", value=True)
@@ -284,6 +299,8 @@ with tabs[4]:
                 "include_historical": include_hist,
                 "top_k": top_k,
                 "synthesize_answer": synthesize,
+                "use_graph_expansion": use_graph,
+                "graph_hops": graph_hops,
             }
             if use_as_of and as_of_dt:
                 payload["as_of"] = as_of_dt.strip()
@@ -300,6 +317,7 @@ with tabs[4]:
                 st.dataframe(
                     [
                         {
+                            "source": item.get("retrieval_source", "vector"),
                             "status": item["status"],
                             "version": f"v{item['version_number']}",
                             "subject": item["subject"],
@@ -316,6 +334,10 @@ with tabs[4]:
                     ],
                     use_container_width=True,
                 )
+            if res.get("graph_paths"):
+                with st.expander(f"NetworkX Graph Relationship Paths ({len(res['graph_paths'])})"):
+                    for p in res["graph_paths"]:
+                        st.markdown(f"- **{p['target_memory_id']}**: `{p['description']}`")
         except Exception as exc:
             st.error(f"Retrieval failed: {exc}")
 

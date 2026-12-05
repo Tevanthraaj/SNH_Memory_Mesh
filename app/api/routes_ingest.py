@@ -24,5 +24,5 @@ def ingest_memory(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
         logger.exception("Ingestion failed")
-        raise HTTPException(status_code=500, detail=f"Ingestion error: {exc}") from exc
+        raise HTTPException(status_code=500, detail="An internal error occurred during ingestion.") from exc
 
