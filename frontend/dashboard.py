@@ -6,6 +6,20 @@ from typing import Any
 
 import httpx
 import streamlit as st
+import streamlit.components.v1 as components
+
+try:
+    from frontend.graph_view import (
+        fetch_graph_state,
+        map_graph_for_renderer,
+        render_graph_html,
+    )
+except ImportError:
+    from graph_view import (
+        fetch_graph_state,
+        map_graph_for_renderer,
+        render_graph_html,
+    )
 
 API_BASE_URL = os.getenv("API_BASE_URL", "http://127.0.0.1:8000").rstrip("/")
 
@@ -14,6 +28,9 @@ st.set_page_config(
     page_icon="🧠",
     layout="wide",
 )
+
+if "graph_revision" not in st.session_state:
+    st.session_state["graph_revision"] = 0
 
 OUTCOME_BADGES = {
     "accepted_new": "🟢 Accepted New",
@@ -60,6 +77,7 @@ tabs = st.tabs(
         "3. Conflict Lab",
         "4. Version History",
         "5. Memory Retrieval",
+        "6. Graph Visualization",
     ]
 )
 
@@ -99,6 +117,7 @@ with tabs[0]:
                         "reliability_weight": reliability,
                     },
                 )
+                st.session_state["graph_revision"] += 1
                 st.success(f"Processed {len(res['results'])} extracted fact(s) (Source ID: `{res['source_id']}`).")
                 for idx, item in enumerate(res["results"], start=1):
                     badge = OUTCOME_BADGES.get(item["outcome"], item["outcome"])
@@ -211,14 +230,17 @@ with tabs[2]:
                         with b1:
                             if obs.get("target_memory_id") and st.button("Accept as Update", key=f"upd_{obs['id']}"):
                                 api_post(f"/api/observations/{obs['id']}/resolve", {"action": "accept_as_update", "review_note": note})
+                                st.session_state["graph_revision"] += 1
                                 st.rerun()
                         with b2:
                             if st.button("Accept as New Memory", key=f"new_{obs['id']}"):
                                 api_post(f"/api/observations/{obs['id']}/resolve", {"action": "accept_as_new", "review_note": note})
+                                st.session_state["graph_revision"] += 1
                                 st.rerun()
                         with b3:
                             if st.button("Reject Observation", key=f"rej_{obs['id']}"):
                                 api_post(f"/api/observations/{obs['id']}/resolve", {"action": "reject", "review_note": note})
+                                st.session_state["graph_revision"] += 1
                                 st.rerun()
                     elif obs.get("reviewed_at"):
                         st.success(f"Reviewed at {obs['reviewed_at']}: {obs.get('review_note', '')}")
@@ -340,4 +362,54 @@ with tabs[4]:
                         st.markdown(f"- **{p['target_memory_id']}**: `{p['description']}`")
         except Exception as exc:
             st.error(f"Retrieval failed: {exc}")
+
+# ---------------------------------------------------------------------------
+# Tab 6: Graph Visualization
+# ---------------------------------------------------------------------------
+with tabs[5]:
+    st.header("Knowledge Graph Visualization")
+    g_col1, g_col2, g_col3 = st.columns([2, 2, 1])
+    with g_col1:
+        graph_include_hist = st.checkbox(
+            "Include historical (superseded) versions",
+            value=False,
+            key="graph_include_hist",
+        )
+    with g_col2:
+        st.caption(f"Graph revision: `#{st.session_state['graph_revision']}` (auto-updates after ingestion)")
+    with g_col3:
+        force_refresh = st.button("Refresh Graph", key="graph_force_refresh")
+
+    with st.spinner("Loading knowledge graph from backend..."):
+        graph_state = fetch_graph_state(
+            api_get,
+            include_historical=graph_include_hist,
+            refresh=force_refresh,
+        )
+
+    if graph_state["status"] == "error":
+        st.error(f"Failed to load knowledge graph: {graph_state['error']}")
+        if st.button("Retry", key="graph_retry_btn"):
+            st.rerun()
+    elif graph_state["status"] == "empty":
+        st.info(
+            "**No memories to visualize yet.**  \n"
+            "Ingest natural-language statements in the **Memory Ingestion** tab and the "
+            "knowledge graph will appear here automatically."
+        )
+    else:
+        payload = graph_state["data"]
+        stats = payload.get("stats", {})
+        m1, m2, m3, m4 = st.columns(4)
+        m1.metric("Nodes", stats.get("node_count", 0))
+        m2.metric("Edges", stats.get("edge_count", 0))
+        m3.metric("Entities", stats.get("node_counts_by_type", {}).get("entity", 0))
+        m4.metric("Memories", stats.get("node_counts_by_type", {}).get("memory", 0))
+
+        if payload.get("integrity_warnings"):
+            for warn in payload["integrity_warnings"]:
+                st.warning(warn)
+
+        mapped = map_graph_for_renderer(payload)
+        components.html(render_graph_html(mapped, height=620), height=640, scrolling=False)
 

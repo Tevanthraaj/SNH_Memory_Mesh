@@ -13,9 +13,13 @@ from app.core.normalizer import normalize_predicate
 import networkx as nx
 
 from app.schemas.memory import (
+    FullGraphResponse,
+    GraphEdgeRecord,
+    GraphNodeRecord,
     GraphPath,
     GraphSnapshot,
     GraphSnapshotVersion,
+    GraphStats,
     GraphSubgraphResponse,
     RetrievedMemoryItem,
     VersionStatus,
@@ -179,7 +183,15 @@ class MemoryGraphEngine:
     def _get_snapshot(self) -> GraphSnapshot:
         with self._lock:
             if self._cached_snapshot is None:
-                self._cached_snapshot = self._store.load_graph_snapshot()
+                snapshot = self._store.load_graph_snapshot()
+                self._cached_snapshot = snapshot
+                logger.info(
+                    "Loaded graph snapshot: memories=%d versions=%d groups=%d evidence=%d",
+                    len(snapshot.memories),
+                    len(snapshot.versions),
+                    len(snapshot.groups),
+                    len(snapshot.evidence),
+                )
             return self._cached_snapshot
 
     def build_graph(
@@ -814,5 +826,96 @@ class MemoryGraphEngine:
             paths=paths,
             provenance=provenance,
             version_chain=version_chain,
+            integrity_warnings=warnings,
+        )
+
+    @staticmethod
+    def _serialize_metadata(raw: dict[str, Any]) -> dict[str, Any]:
+        serialized: dict[str, Any] = {}
+        for k, v in raw.items():
+            if isinstance(v, datetime):
+                serialized[k] = v.isoformat()
+            elif isinstance(v, UUID):
+                serialized[k] = str(v)
+            else:
+                serialized[k] = v
+        return serialized
+
+    @staticmethod
+    def _node_label(node_id: str, attrs: dict[str, Any]) -> str:
+        node_type = attrs.get("node_type", "")
+        if node_type == "entity":
+            return str(attrs.get("label") or node_id)
+        if node_type == "memory":
+            return f"{attrs.get('subject_norm', '')}.{attrs.get('predicate_norm', '')}".strip(".") or node_id
+        if node_type == "version":
+            return f"v{attrs.get('version_number', '?')}: {attrs.get('value', '')}"
+        if node_type == "group":
+            return str(attrs.get("name") or node_id)
+        if node_type == "source":
+            return str(attrs.get("source_label") or node_id)
+        return node_id
+
+    def export_graph(
+        self,
+        include_historical: bool = False,
+        as_of: datetime | None = None,
+        refresh: bool = False,
+    ) -> FullGraphResponse:
+        """Export the derived NetworkX graph into a JSON-serializable response."""
+        if refresh:
+            self.invalidate_cache()
+
+        graph = self.build_graph(include_historical=include_historical, as_of=as_of)
+        warnings = self.last_integrity_warnings
+
+        nodes: list[GraphNodeRecord] = []
+        node_counts: dict[str, int] = {}
+        for node_id, attrs in graph.nodes(data=True):
+            node_type = str(attrs.get("node_type", "unknown"))
+            node_counts[node_type] = node_counts.get(node_type, 0) + 1
+            meta = self._serialize_metadata(
+                {k: v for k, v in attrs.items() if k != "node_type"}
+            )
+            nodes.append(
+                GraphNodeRecord(
+                    id=str(node_id),
+                    node_type=node_type,
+                    label=self._node_label(str(node_id), attrs),
+                    metadata=meta,
+                )
+            )
+
+        edges: list[GraphEdgeRecord] = []
+        edge_counts: dict[str, int] = {}
+        for idx, (src, tgt, key, data) in enumerate(graph.edges(keys=True, data=True)):
+            relation = str(data.get("relation", "RELATED_TO"))
+            edge_counts[relation] = edge_counts.get(relation, 0) + 1
+            edge_label = str(data.get("predicate") or relation)
+            meta = self._serialize_metadata(
+                {k: v for k, v in data.items() if k != "relation"}
+            )
+            edges.append(
+                GraphEdgeRecord(
+                    id=f"{src}->{tgt}:{relation}:{key}:{idx}",
+                    source=str(src),
+                    target=str(tgt),
+                    relation=relation,
+                    label=edge_label,
+                    metadata=meta,
+                )
+            )
+
+        return FullGraphResponse(
+            nodes=nodes,
+            edges=edges,
+            stats=GraphStats(
+                node_count=len(nodes),
+                edge_count=len(edges),
+                node_counts_by_type=node_counts,
+                edge_counts_by_relation=edge_counts,
+            ),
+            include_historical=include_historical,
+            as_of=as_of,
             integrity_warnings=warnings,
         )

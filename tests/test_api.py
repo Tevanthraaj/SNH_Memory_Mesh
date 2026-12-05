@@ -103,17 +103,29 @@ def test_api_ingest_explore_history_conflict_and_retrieve() -> None:
     app = create_app(use_lifespan=False)
     app.state.repository = repo
     app.state.graph_engine = graph_engine
-    app.state.pipeline = MemoryPipeline(repo, extractor, embedder)
+    app.state.pipeline = MemoryPipeline(repo, extractor, embedder, graph_engine=graph_engine)
     app.state.retriever = MemoryRetriever(repo, embedder, extractor, graph_engine=graph_engine)
 
     client = TestClient(app)
 
     assert client.get("/health").status_code == 200
 
+    # Empty graph returns 200 with empty nodes & edges
+    empty_graph = client.get("/api/graph")
+    assert empty_graph.status_code == 200
+    assert empty_graph.json()["nodes"] == []
+    assert empty_graph.json()["edges"] == []
+
     # Ingest initial fact
     res1 = client.post("/api/ingest", json={"text": s1, "source_label": "arch-doc"})
     assert res1.status_code == 200
     mem_id = res1.json()["results"][0]["memory_id"]
+
+    # Full graph automatically reflects newly ingested memory without restart
+    pop_graph = client.get("/api/graph")
+    assert pop_graph.status_code == 200
+    assert pop_graph.json()["stats"]["node_count"] > 0
+    assert pop_graph.json()["stats"]["edge_count"] > 0
 
     # Explorer lists it
     memories = client.get("/api/memories").json()

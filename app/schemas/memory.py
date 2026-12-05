@@ -2,10 +2,11 @@
 
 from datetime import datetime
 from enum import Enum
+import re
 from typing import Any
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class ResolutionOutcome(str, Enum):
@@ -42,6 +43,17 @@ class ExtractedFact(BaseModel):
     uncertainty_markers: list[str] = Field(default_factory=list)
     confidence: float = Field(default=0.85, ge=0.0, le=1.0)
     reasoning: str = ""
+
+    @field_validator("valid_from", "valid_to", mode="before")
+    @classmethod
+    def _coerce_partial_iso_date(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            s = value.strip()
+            if re.fullmatch(r"\d{4}", s):
+                return f"{s}-01-01T00:00:00Z"
+            if re.fullmatch(r"\d{4}-\d{2}", s):
+                return f"{s}-01T00:00:00Z"
+        return value
 
 
 class NormalizedFact(BaseModel):
@@ -277,6 +289,46 @@ class GraphSubgraphResponse(BaseModel):
     paths: list[GraphPath] = Field(default_factory=list)
     provenance: list[dict[str, Any]] = Field(default_factory=list)
     version_chain: list[dict[str, Any]] = Field(default_factory=list)
+    integrity_warnings: list[str] = Field(default_factory=list)
+
+
+class GraphNodeRecord(BaseModel):
+    """JSON-serializable node representation for frontend graph visualization."""
+
+    id: str
+    node_type: str
+    label: str
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class GraphEdgeRecord(BaseModel):
+    """JSON-serializable edge representation for frontend graph visualization."""
+
+    id: str
+    source: str
+    target: str
+    relation: str
+    label: str
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class GraphStats(BaseModel):
+    """Summary statistics for a rendered graph."""
+
+    node_count: int = 0
+    edge_count: int = 0
+    node_counts_by_type: dict[str, int] = Field(default_factory=dict)
+    edge_counts_by_relation: dict[str, int] = Field(default_factory=dict)
+
+
+class FullGraphResponse(BaseModel):
+    """Complete derived knowledge graph response for visualization."""
+
+    nodes: list[GraphNodeRecord] = Field(default_factory=list)
+    edges: list[GraphEdgeRecord] = Field(default_factory=list)
+    stats: GraphStats = Field(default_factory=GraphStats)
+    include_historical: bool = False
+    as_of: datetime | None = None
     integrity_warnings: list[str] = Field(default_factory=list)
 
 

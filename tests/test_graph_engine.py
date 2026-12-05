@@ -293,3 +293,29 @@ def test_provenance_multiedge_and_cycle_safety(fake_repo: InMemoryRepository) ->
     assert len(connected) == 1
 
 
+def test_export_graph_empty_and_populated(fake_repo: InMemoryRepository) -> None:
+    engine = MemoryGraphEngine(fake_repo)
+
+    empty_res = engine.export_graph()
+    assert empty_res.nodes == []
+    assert empty_res.edges == []
+    assert empty_res.stats.node_count == 0
+    assert empty_res.stats.edge_count == 0
+
+    _seed_connected_repo(fake_repo)
+    engine.invalidate_cache()
+    pop_res = engine.export_graph(include_historical=True)
+    assert pop_res.stats.node_count == len(pop_res.nodes) > 0
+    assert pop_res.stats.edge_count == len(pop_res.edges) > 0
+    assert {"entity", "memory", "version", "group", "source"} <= set(
+        pop_res.stats.node_counts_by_type.keys()
+    )
+    assert {"HAS_MEMORY", "HAS_VERSION", "RELATES_TO", "HAS_VALUE_ENTITY", "IN_GROUP", "SUPERSEDES", "SUPPORTS"} <= set(
+        pop_res.stats.edge_counts_by_relation.keys()
+    )
+    # Ensure JSON serialization succeeds cleanly
+    dumped = pop_res.model_dump_json()
+    assert "Adyen" in dumped
+
+
+

@@ -671,7 +671,10 @@ class MemoryRepository:
             if row is None or row[0] is None:
                 return None
 
-            return list(row[0])
+            vec = row[0]
+            if hasattr(vec, "to_list"):
+                return [float(x) for x in vec.to_list()]
+            return [float(x) for x in vec]
 
     def mark_observation_reviewed(
         self,

@@ -1,6 +1,7 @@
 """Memory Explorer, Version History, and Groupings routes."""
 
 from datetime import datetime
+import logging
 from typing import Any
 from uuid import UUID
 
@@ -9,8 +10,14 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from app.api.deps import get_graph_engine, get_repository
 from app.core.graph_engine import MemoryGraphEngine
 from app.db.repository import MemoryRepository
-from app.schemas.memory import GraphSubgraphResponse, MemorySummary, MemoryVersionRecord
+from app.schemas.memory import (
+    FullGraphResponse,
+    GraphSubgraphResponse,
+    MemorySummary,
+    MemoryVersionRecord,
+)
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api", tags=["memories"])
 
 
@@ -42,6 +49,27 @@ def list_groups(
 ) -> list[dict[str, Any]]:
     """List rich memory groupings without duplicating underlying atomic facts."""
     return repo.list_groups()
+
+
+@router.get("/graph", response_model=FullGraphResponse)
+def get_full_graph(
+    include_historical: bool = Query(default=False),
+    as_of: datetime | None = Query(default=None),
+    refresh: bool = Query(default=False),
+    graph_engine: MemoryGraphEngine = Depends(get_graph_engine),
+) -> FullGraphResponse:
+    """Return the complete derived NetworkX graph as JSON nodes, edges, and stats."""
+    try:
+        return graph_engine.export_graph(
+            include_historical=include_historical,
+            as_of=as_of,
+            refresh=refresh,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("Failed to export knowledge graph")
+        raise HTTPException(status_code=500, detail="Failed to build knowledge graph.") from exc
 
 
 @router.get("/memories/{memory_id}/graph", response_model=GraphSubgraphResponse)
