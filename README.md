@@ -373,7 +373,7 @@ In **Ask Memory → Ingest Knowledge (Manual)** or via `POST /api/ingest`, test 
 
 - **Event:** SNH'26 Hackathon Submission
 - **Project:** MemoryMesh — Conflict-Aware Long-Term AI Memory
-- **Team / Authors:** *[Add team name, member names, and roles before final submission]*
+- **Author:** Tevanthraaj P
 
 ---
 
