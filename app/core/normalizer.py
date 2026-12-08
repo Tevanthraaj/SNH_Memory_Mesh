@@ -47,14 +47,32 @@ def normalize_subject(subject: str) -> str:
     return cleaned.strip("_")
 
 
+_PREDICATE_SYNONYMS: dict[str, str] = {
+    "role": "job_title",
+    "title": "job_title",
+    "job_role": "job_title",
+    "position": "job_title",
+    "language": "programming_language",
+    "coding_language": "programming_language",
+    "backend_language": "programming_language",
+    "primary_language": "programming_language",
+    "residence": "lives_in",
+    "resides_in": "lives_in",
+    "city_of_residence": "lives_in",
+    "home_city": "lives_in",
+    "employer": "works_at",
+    "employed_by": "works_at",
+}
+
+
 def normalize_predicate(predicate: str) -> str:
-    """Normalize predicate formatting into a snake_case identifier."""
+    """Normalize predicate formatting into a canonical snake_case identifier."""
     cleaned = normalize_text(predicate)
     cleaned = re.sub(r"[\s/\\-]+", "_", cleaned)
     cleaned = re.sub(r"[^a-z0-9_]", "", cleaned)
     cleaned = re.sub(r"_+", "_", cleaned)
-
-    return cleaned.strip("_") or "related_to"
+    canonical = cleaned.strip("_") or "related_to"
+    return _PREDICATE_SYNONYMS.get(canonical, canonical)
 
 
 def _normalize_context_key(key: Any) -> str:

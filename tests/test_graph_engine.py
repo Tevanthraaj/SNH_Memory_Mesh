@@ -310,12 +310,88 @@ def test_export_graph_empty_and_populated(fake_repo: InMemoryRepository) -> None
     assert {"entity", "memory", "version", "group", "source"} <= set(
         pop_res.stats.node_counts_by_type.keys()
     )
-    assert {"HAS_MEMORY", "HAS_VERSION", "RELATES_TO", "HAS_VALUE_ENTITY", "IN_GROUP", "SUPERSEDES", "SUPPORTS"} <= set(
+    assert {"HAS_MEMORY", "HAS_VERSION", "RELATES_TO", "HAS_VALUE_ENTITY", "IN_GROUP", "SUPERSEDED_BY", "SUPPORTS"} <= set(
         pop_res.stats.edge_counts_by_relation.keys()
     )
     # Ensure JSON serialization succeeds cleanly
     dumped = pop_res.model_dump_json()
     assert "Adyen" in dumped
+
+
+def test_four_version_chronological_lineage_v1_to_v4(fake_repo: InMemoryRepository) -> None:
+    s_src = fake_repo.create_source("doc", "timeline-doc", "Alex stack history", 0.95)
+    vals = [
+        ("Python", datetime(2025, 3, 15, tzinfo=timezone.utc)),
+        ("Java", datetime(2025, 6, 20, tzinfo=timezone.utc)),
+        ("Node.js", datetime(2025, 9, 20, tzinfo=timezone.utc)),
+        ("Go", datetime(2025, 12, 1, tzinfo=timezone.utc)),
+    ]
+    f1 = normalize_fact(
+        ExtractedFact(
+            subject="Alex",
+            predicate="programming_language",
+            value=vals[0][0],
+            context={"component": "backend"},
+            valid_from=vals[0][1],
+            confidence=0.95,
+        )
+    )
+    mem_id, v1_id = fake_repo.create_new_memory(f1, _fake_embed(f1.canonical_text), s_src, "Python", 0.95, "init")
+    ver_ids = [v1_id]
+    for val, vf in vals[1:]:
+        fn = normalize_fact(
+            ExtractedFact(
+                subject="Alex",
+                predicate="programming_language",
+                value=val,
+                context={"component": "backend"},
+                is_update_claim=True,
+                valid_from=vf,
+                confidence=0.95,
+            )
+        )
+        ver_ids.append(
+            fake_repo.create_new_version(mem_id, fn, _fake_embed(fn.canonical_text), s_src, val, 0.95, f"to {val}")
+        )
+
+    # Separate logical memory that must NOT share version edges with mem_id
+    f_other = normalize_fact(ExtractedFact(subject="Alex", predicate="job_title", value="Senior Dev", confidence=0.95))
+    other_mid, other_vid = fake_repo.create_new_memory(
+        f_other, _fake_embed(f_other.canonical_text), s_src, "Senior Dev", 0.95, "init"
+    )
+
+    engine = MemoryGraphEngine(fake_repo)
+    exported = engine.export_graph(include_historical=True)
+
+    ver_nodes = {n.id: n for n in exported.nodes if n.node_type == "version" and n.metadata.get("memory_id") == str(mem_id)}
+    assert len(ver_nodes) == 4
+
+    for idx, vid in enumerate(ver_ids, start=1):
+        node = ver_nodes[f"version:{vid}"]
+        assert node.metadata["version_number"] == idx
+        assert node.metadata["value"] == vals[idx - 1][0]
+        assert len(node.metadata["provenance"]) == 1
+        if idx < 4:
+            assert node.metadata["status"] == "superseded"
+            assert node.metadata["valid_to"] is not None
+        else:
+            assert node.metadata["status"] == "current"
+            assert "[current]" in node.label
+            assert node.metadata["valid_to"] is None
+
+    lineage_edges = [e for e in exported.edges if e.relation == "SUPERSEDED_BY"]
+    assert len(lineage_edges) == 3
+    edge_pairs = {(e.source, e.target) for e in lineage_edges}
+    assert edge_pairs == {
+        (f"version:{ver_ids[0]}", f"version:{ver_ids[1]}"),
+        (f"version:{ver_ids[1]}", f"version:{ver_ids[2]}"),
+        (f"version:{ver_ids[2]}", f"version:{ver_ids[3]}"),
+    }
+    # No shortcut V1 -> V4 and no cross-memory version edges
+    assert (f"version:{ver_ids[0]}", f"version:{ver_ids[3]}") not in edge_pairs
+    assert all(e.metadata.get("memory_id") == str(mem_id) for e in lineage_edges)
+    assert f"version:{other_vid}" not in {e.source for e in lineage_edges} | {e.target for e in lineage_edges}
+    assert str(other_mid) != str(mem_id)
 
 
 

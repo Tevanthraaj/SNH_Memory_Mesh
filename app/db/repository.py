@@ -556,7 +556,7 @@ class MemoryRepository:
 
     def get_memory_history(self, memory_id: UUID) -> list[MemoryVersionRecord]:
         """Return all versions (current and superseded) for a logical memory."""
-        with self._db.connection() as conn:
+        with self._read_conn() as conn:
             with conn.cursor(row_factory=dict_row) as cur:
                 cur.execute(
                     """
@@ -768,6 +768,8 @@ class MemoryRepository:
                         mv.valid_to,
                         mv.recorded_at,
                         mv.confidence,
+                        mv.supersedes_version_id,
+                        mv.decision_reason,
                         1 - (mv.embedding <=> %s::vector) AS similarity,
                         COUNT(ve.id) AS evidence_count
                     FROM memory_versions mv
@@ -795,6 +797,8 @@ class MemoryRepository:
                         confidence=float(r["confidence"]),
                         similarity=max(0.0, min(1.0, float(r["similarity"]))),
                         evidence_count=int(r["evidence_count"]),
+                        supersedes_version_id=r["supersedes_version_id"],
+                        decision_reason=r["decision_reason"],
                     )
                     for r in cur.fetchall()
                 ]
@@ -846,7 +850,7 @@ class MemoryRepository:
                     SELECT
                         id AS version_id, memory_id, version_number, subject, predicate,
                         value, value_norm, context, valid_from, valid_to, recorded_at,
-                        confidence, status, supersedes_version_id
+                        confidence, status, supersedes_version_id, decision_reason
                     FROM memory_versions
                     """
                 )
@@ -866,6 +870,7 @@ class MemoryRepository:
                         confidence=float(r["confidence"]),
                         status=VersionStatus(r["status"]),
                         supersedes_version_id=r["supersedes_version_id"],
+                        decision_reason=r["decision_reason"] or "",
                     )
                     for r in cur.fetchall()
                 ]

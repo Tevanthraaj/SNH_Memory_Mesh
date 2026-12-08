@@ -1,8 +1,10 @@
 
 """Groq LLM integration for structured fact extraction, equivalence tie-breaking, and grounded synthesis."""
 
+from datetime import datetime, timezone
 import json
 import logging
+import re
 from threading import Lock
 
 from groq import Groq
@@ -53,11 +55,13 @@ ENTITY AND RELATION NORMALIZATION RULES:
 
 2. Represent predicates consistently.
    - Use concise, lowercase snake_case identifiers.
-   - Prefer stable attributes or relationships over vague verbs.
-   - For example, express a server's Python version using
-     subject="production_server",
-     predicate="python_version",
-     value="3.10".
+   - Prefer standard canonical predicates where applicable:
+     * job_title (for role, title, position, job title)
+     * programming_language (for language, backend language, coding language)
+     * works_at (for employer, works at, joined company)
+     * works_on (for working on a project)
+     * lives_in (for resides in, city of residence)
+     * primary_database (for main database, database used)
    - "Production server uses Python 3.10" and
      "Production server Python version is 3.10" should
      use the same subject and predicate.
@@ -65,28 +69,41 @@ ENTITY AND RELATION NORMALIZATION RULES:
      predicates into one.
 
 3. Separate subject, predicate, and value.
-   - The subject identifies the entity.
+   - The subject identifies the primary entity (e.g. "alex", "helpdesk_pro").
    - The predicate identifies the property or relationship.
    - The value contains the property's value or related entity.
+   - When an actor uses or migrates a technology for a component/scope
+     (e.g., "Alex used Python for backend development" and
+     "Alex migrated the backend from Python to Java"), keep the actor
+     as subject ("alex") and put the scope in context ({"component": "backend"})
+     so both claims resolve against the same logical fact.
    - Do not place an attribute name inside the subject when
      the statement describes a property of an existing entity.
 
 4. Preserve context.
-   - Extract relevant environment, location, organization,
-     time scope, and other contextual information.
-   - Example: {"environment": "production"}.
+   - Extract relevant environment, component, location, organization,
+     and other contextual information.
+   - Example: {"environment": "production"} or {"component": "backend"}.
    - Use an empty object when no context is established.
    - Never invent context to force two facts to match.
    - Preserve distinctions such as production and development.
 
 5. Preserve temporal information.
-   - Set is_update_claim=true only when the statement explicitly
-     describes a change or transition.
-   - Examples: "migrated to", "upgraded to", "changed to",
-     "switched to", "now uses", "no longer uses".
-   - Extract valid_from and valid_to only when supported by
-     the statement.
-   - Do not invent timestamps.
+   - Set is_update_claim=true when the statement explicitly
+     describes a change, promotion, or transition.
+   - Examples: "migrated to", "migrated from X to Y", "upgraded to",
+     "changed to", "switched to", "became", "promoted to", "now uses".
+   - Always extract valid_from as an ISO-8601 UTC string (e.g. "2025-03-15T00:00:00Z")
+     whenever an explicit start or effective date appears in phrases like
+     "from <date>", "since <date>", "starting <date>", "joined ... on <date>",
+     "became ... on <date>", "migrated ... on <date>", "started ... on <date>",
+     or as a leading date header (e.g. "March 15, 2025\n\n...").
+   - For migration/transition statements ("migrated from X to Y on <date>",
+     "switched from X to Y"), extract ONLY the new target state
+     (value=Y, valid_from=<date>, is_update_claim=true); do NOT emit a
+     separate fact for the superseded old value X.
+   - Extract valid_to only when an explicit end date is stated for a bounded period.
+   - Do not invent timestamps when no date is present.
    - A statement describing a current value without indicating
      a transition is not automatically an update claim.
 
@@ -106,6 +123,28 @@ ENTITY AND RELATION NORMALIZATION RULES:
    - Do not merge distinct facts.
    - Return valid JSON only.
 """
+
+
+_EXPLICIT_DATE_RE = re.compile(
+    r"(?:^\s*|(?:\b(?:from|since|starting|on|as of)\s+))"
+    r"((?:January|February|March|April|May|June|July|August|September|October|November|December)"
+    r"\s+\d{1,2},\s+\d{4}|\d{4}-\d{2}-\d{2})\b",
+    re.IGNORECASE,
+)
+
+
+def _extract_explicit_date_fallback(text: str) -> datetime | None:
+    """Parse an explicit calendar date when single-fact LLM extraction omits valid_from."""
+    match = _EXPLICIT_DATE_RE.search(text)
+    if not match:
+        return None
+    raw_date = match.group(1).strip()
+    for fmt in ("%B %d, %Y", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(raw_date, fmt).replace(tzinfo=timezone.utc)
+        except ValueError:
+            continue
+    return None
 
 
 class GroqExtractor:
@@ -197,6 +236,11 @@ class GroqExtractor:
             raise ValueError(
                 "No valid ExtractedFact objects were parsed from Groq output."
             )
+
+        if len(facts) == 1 and facts[0].valid_from is None:
+            fallback_dt = _extract_explicit_date_fallback(text)
+            if fallback_dt is not None:
+                facts[0] = facts[0].model_copy(update={"valid_from": fallback_dt})
 
         return facts
 
@@ -312,6 +356,12 @@ class GroqExtractor:
                         else None
                     ),
                     "recorded_at": item.recorded_at.isoformat(),
+                    "supersedes_version_id": (
+                        str(item.supersedes_version_id)
+                        if item.supersedes_version_id
+                        else None
+                    ),
+                    "decision_reason": item.decision_reason,
                     "confidence": item.confidence,
                 }
                 for item in items
@@ -322,13 +372,15 @@ class GroqExtractor:
                 "of MemoryMesh long-term memory.\n\n"
                 "STRICT RULES:\n"
                 "1. Use only the supplied memory records.\n"
-                "2. Do not invent facts or fill gaps using outside knowledge.\n"
-                "3. Distinguish current, superseded, and retracted information.\n"
-                "4. Explain contextual differences when facts apply to "
+                "2. Do not invent facts, dates, or fill gaps using outside knowledge.\n"
+                "3. Distinguish current, historical/superseded, retracted, and unknown temporal validity.\n"
+                "4. Use valid_from and valid_to for real-world temporal validity. Never assume the latest recorded_at fact is necessarily the fact that was valid most recently, and never substitute recorded_at or version numbers for missing valid_from/valid_to dates.\n"
+                "5. If valid_from or valid_to is null, explicitly state that the exact start or end date is unknown rather than inventing a date.\n"
+                "6. Explain contextual differences when facts apply to "
                 "different environments or scopes.\n"
-                "5. Identify conflicting claims when the records disagree.\n"
-                "6. Mention confidence when it is relevant to the answer.\n"
-                "7. If the retrieved records do not establish an answer, "
+                "7. Identify conflicting claims when the records disagree.\n"
+                "8. Mention confidence when it is relevant to the answer.\n"
+                "9. If the retrieved records do not establish an answer, "
                 "say so clearly.\n\n"
                 f"User query:\n{query}\n\n"
                 "Retrieved memory records:\n"

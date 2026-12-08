@@ -218,10 +218,22 @@ class MemoryGraphEngine:
         graph = nx.MultiDiGraph()
 
         evidence_counts: dict[UUID, int] = {}
+        evidence_by_version: dict[UUID, list[dict[str, Any]]] = defaultdict(list)
 
         for evidence in graph_snapshot.evidence:
             evidence_counts[evidence.version_id] = (
                 evidence_counts.get(evidence.version_id, 0) + 1
+            )
+            evidence_by_version[evidence.version_id].append(
+                {
+                    "evidence_id": str(evidence.evidence_id) if evidence.evidence_id else None,
+                    "source_id": str(evidence.source_id),
+                    "source_type": evidence.source_type,
+                    "source_label": evidence.source_label,
+                    "reliability_weight": evidence.reliability_weight,
+                    "excerpt": evidence.excerpt,
+                    "support_strength": evidence.support_strength,
+                }
             )
 
         # 1. Memories and subject entities.
@@ -313,6 +325,13 @@ class MemoryGraphEngine:
                 confidence=version.confidence,
                 status=version.status.value,
                 evidence_count=evidence_count,
+                supersedes_version_id=(
+                    str(version.supersedes_version_id)
+                    if version.supersedes_version_id
+                    else None
+                ),
+                decision_reason=version.decision_reason,
+                provenance=evidence_by_version.get(version.version_id, []),
             )
 
             if memory_node in graph:
@@ -356,15 +375,22 @@ class MemoryGraphEngine:
                         status=version.status.value,
                     )
 
-        # 4. Version transition edges.
+        # 4. Chronological version transition edges (older -> newer).
         for version_id, version in visible_versions.items():
             superseded_id = version.supersedes_version_id
 
-            if superseded_id and superseded_id in visible_versions:
+            if (
+                superseded_id
+                and superseded_id in visible_versions
+                and visible_versions[superseded_id].memory_id == version.memory_id
+            ):
                 graph.add_edge(
-                    f"version:{version_id}",
                     f"version:{superseded_id}",
-                    relation="SUPERSEDES",
+                    f"version:{version_id}",
+                    relation="SUPERSEDED_BY",
+                    memory_id=str(version.memory_id),
+                    from_version=visible_versions[superseded_id].version_number,
+                    to_version=version.version_number,
                 )
 
         # 5. Provenance edges.
@@ -433,6 +459,12 @@ class MemoryGraphEngine:
             similarity=similarity,
             evidence_count=attributes.get("evidence_count", 0),
             retrieval_source=retrieval_source,
+            supersedes_version_id=(
+                UUID(attributes["supersedes_version_id"])
+                if attributes.get("supersedes_version_id")
+                else None
+            ),
+            decision_reason=attributes.get("decision_reason", ""),
         )
 
     def _visible_versions_for_memory(
@@ -725,16 +757,16 @@ class MemoryGraphEngine:
                 }
             )
 
-            next_version = next(
+            prev_version = next(
                 (
-                    target
-                    for _, target, data in graph.out_edges(current, data=True)
-                    if data.get("relation") == "SUPERSEDES"
+                    source
+                    for source, _, data in graph.in_edges(current, data=True)
+                    if data.get("relation") == "SUPERSEDED_BY"
                 ),
                 None,
             )
 
-            current = next_version
+            current = prev_version
 
         # Include any versions not connected by a valid SUPERSEDES chain.
         for version_node in version_nodes:
@@ -849,7 +881,8 @@ class MemoryGraphEngine:
         if node_type == "memory":
             return f"{attrs.get('subject_norm', '')}.{attrs.get('predicate_norm', '')}".strip(".") or node_id
         if node_type == "version":
-            return f"v{attrs.get('version_number', '?')}: {attrs.get('value', '')}"
+            base = f"v{attrs.get('version_number', '?')}: {attrs.get('value', '')}"
+            return f"{base} [current]" if attrs.get("status") == "current" else base
         if node_type == "group":
             return str(attrs.get("name") or node_id)
         if node_type == "source":

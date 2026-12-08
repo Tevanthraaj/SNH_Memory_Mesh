@@ -1,6 +1,7 @@
 """End-to-end MemoryMesh ingestion and conflict-resolution pipeline."""
 
 from contextlib import nullcontext
+from datetime import datetime, timezone
 import logging
 from typing import Protocol
 from uuid import UUID
@@ -115,6 +116,23 @@ class MemoryPipeline:
             embedding = self._embedder.embed_text(norm_fact.canonical_text)
             prepared.append((norm_fact, embedding))
 
+        # Process dated facts chronologically by effective valid_from so
+        # reverse-order or out-of-order batches establish the true timeline.
+        _max_dt = datetime.max.replace(tzinfo=timezone.utc)
+        prepared_indexed = list(enumerate(prepared))
+        prepared_indexed.sort(
+            key=lambda pair: (
+                0 if pair[1][0].valid_from is not None else 1,
+                (
+                    pair[1][0].valid_from.replace(tzinfo=timezone.utc)
+                    if pair[1][0].valid_from is not None and pair[1][0].valid_from.tzinfo is None
+                    else (pair[1][0].valid_from.astimezone(timezone.utc) if pair[1][0].valid_from is not None else _max_dt)
+                ),
+                pair[0],
+            )
+        )
+        ordered_prepared = [item for _, item in prepared_indexed]
+
         results: list[FactIngestionResult] = []
         mutated_graph = False
         source_id: UUID | None = None
@@ -142,7 +160,7 @@ class MemoryPipeline:
                 metadata=request.metadata,
             )
 
-            for norm_fact, embedding in prepared:
+            for norm_fact, embedding in ordered_prepared:
                 candidates = comparator.retrieve_candidates(
                     norm_fact,
                     embedding,
@@ -153,6 +171,52 @@ class MemoryPipeline:
                     candidates,
                     source_reliability=request.reliability_weight,
                 )
+
+                # Idempotency: if an incoming older/ended fact matches an already-recorded
+                # historical version of the same logical memory, attach provenance instead
+                # of creating a false conflict.
+                if (
+                    decision.outcome == ResolutionOutcome.CONFLICT_PENDING_REVIEW
+                    and decision.target_memory_id is not None
+                    and decision.comparison_details.get("conflict_reason")
+                    in ("incoming_fact_predates_current", "ended_interval_cannot_supersede_current")
+                    and hasattr(tx_repo, "get_memory_history")
+                ):
+                    hist_versions = tx_repo.get_memory_history(decision.target_memory_id)  # type: ignore[attr-defined]
+                    norm_vf = (
+                        norm_fact.valid_from.replace(tzinfo=timezone.utc)
+                        if norm_fact.valid_from is not None and norm_fact.valid_from.tzinfo is None
+                        else (norm_fact.valid_from.astimezone(timezone.utc) if norm_fact.valid_from is not None else None)
+                    )
+                    matched_hist = None
+                    for hv in hist_versions:
+                        if hv.value.strip().lower() != norm_fact.value_norm:
+                            continue
+                        hv_vf = (
+                            hv.valid_from.replace(tzinfo=timezone.utc)
+                            if hv.valid_from is not None and hv.valid_from.tzinfo is None
+                            else (hv.valid_from.astimezone(timezone.utc) if hv.valid_from is not None else None)
+                        )
+                        if norm_vf is None or hv_vf == norm_vf:
+                            matched_hist = hv
+                            break
+                    if matched_hist is not None:
+                        from app.schemas.memory import ResolutionDecision
+
+                        decision = ResolutionDecision(
+                            outcome=ResolutionOutcome.DUPLICATE,
+                            target_memory_id=decision.target_memory_id,
+                            target_version_id=matched_hist.id,
+                            explanation=(
+                                f"Idempotent match with historical v{matched_hist.version_number} "
+                                f"({matched_hist.value}). Attached provenance without creating a new version."
+                            ),
+                            comparison_details={
+                                **decision.comparison_details,
+                                "matched_via": "historical_version_duplicate",
+                                "matched_version_number": matched_hist.version_number,
+                            },
+                        )
 
                 memory_id = decision.target_memory_id
                 version_id = decision.target_version_id

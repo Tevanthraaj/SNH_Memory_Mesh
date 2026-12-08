@@ -36,6 +36,15 @@ class DatabaseManager:
             conninfo=self._database_url,
             min_size=1,
             max_size=10,
+            max_idle=120.0,
+            max_lifetime=1800.0,
+            check=ConnectionPool.check_connection,
+            kwargs={
+                "keepalives": 1,
+                "keepalives_idle": 30,
+                "keepalives_interval": 10,
+                "keepalives_count": 3,
+            },
             configure=_configure_connection,
             open=True,
         )

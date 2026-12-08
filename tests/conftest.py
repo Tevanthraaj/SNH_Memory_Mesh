@@ -370,6 +370,8 @@ class InMemoryRepository:
                     confidence=v["confidence"],
                     similarity=sim,
                     evidence_count=sum(1 for e in self.evidence if e["version_id"] == v["id"]),
+                    supersedes_version_id=v["supersedes_version_id"],
+                    decision_reason=v["decision_reason"],
                 )
             )
         items.sort(key=lambda i: i.similarity, reverse=True)
@@ -402,6 +404,7 @@ class InMemoryRepository:
                 confidence=v["confidence"],
                 status=VersionStatus(v["status"]),
                 supersedes_version_id=v["supersedes_version_id"],
+                decision_reason=v["decision_reason"],
             )
             for v in self.versions.values()
         ]

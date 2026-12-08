@@ -76,7 +76,7 @@ def test_end_to_end_section_10_scenario(fake_repo: InMemoryRepository) -> None:
                     predicate="primary_database",
                     value="MongoDB",
                     is_update_claim=False,
-                    confidence=0.72,
+                    confidence=0.82,
                 )
             ],
         }

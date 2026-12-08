@@ -1,0 +1,189 @@
+{
+  "run_id": "20261208_145731",
+  "generated_at_utc": "2026-12-08T14:57:49.768087+00:00",
+  "environment": {
+    "python_version": "3.13.15",
+    "platform": "Windows-11-10.0.26300-SP0",
+    "cpu_model": "AMD Ryzen 7 4800H with Radeon Graphics",
+    "cpu_logical_cores": 16,
+    "ram_total_gb": 15.42,
+    "gpu": {
+      "available": true,
+      "gpu_name": "NVIDIA GeForce RTX 3050 Laptop GPU",
+      "gpu_util_pct": 0.0,
+      "gpu_mem_used_mib": 176.0,
+      "gpu_mem_total_mib": 4096.0,
+      "error": null
+    }
+  },
+  "configuration": {
+    "database_url_configured": true,
+    "groq_api_key_configured": true,
+    "groq_model": "openai/gpt-oss-120b",
+    "embedding_model": "sentence-transformers/all-MiniLM-L6-v2",
+    "embedding_dimension_runtime": 384,
+    "embedding_device_runtime": "cpu",
+    "normalize_embeddings": true,
+    "warmup_repetitions_per_scenario": 1,
+    "measured_repetitions_per_scenario": 10,
+    "resource_sampling_interval_s": 0.5
+  },
+  "cold_start": {
+    "available": false,
+    "skipped": true,
+    "reason": "Skipped in --scenario c mode"
+  },
+  "scenario_mode": "c",
+  "quota_aborted_reason": "RateLimitError: Error code: 429 - {'error': {'message': 'Rate limit reached for model `openai/gpt-oss-120b` in organization `org_01m3215q7senh8jv98k7cybkz7` service tier `on_demand` on tokens per day (TPD): Limit 200000, Used 197904, Requested 2797. Please try again in 5m2.832s. Need more tokens? Upgrade to Dev Tier today at https://console.groq.com/settings/billing', 'type': 'tokens', 'code': 'rate_limit_exceeded'}}",
+  "latency_ms": {},
+  "outcomes": {},
+  "groq_token_usage_measured_by_scenario": {},
+  "groq_token_usage_all_by_scenario": {
+    "scenario_c_retrieval": {
+      "llm_calls": 1,
+      "successful_calls": 0,
+      "failed_calls": 1,
+      "calls_with_provider_usage": 0,
+      "calls_missing_provider_usage": 0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "total_tokens": null,
+      "models": [
+        "openai/gpt-oss-120b"
+      ],
+      "failed_details": [
+        {
+          "operation_id": "C_warmup",
+          "http_status_code": 429,
+          "error": "RateLimitError: Error code: 429 - {'error': {'message': 'Rate limit reached for model `openai/gpt-oss-120b` in organization `org_01m3215q7senh8jv98k7cybkz7` service tier `on_demand` on tokens per day (TPD): Limit 200000, Used 197904, Requested 2797. Please try again in 5m2.832s. Need more tokens? Upgrade to Dev Tier today at https://console.groq.com/settings/billing', 'type': 'tokens', 'code': 'rate_limit_exceeded'}}"
+        }
+      ]
+    }
+  },
+  "groq_token_usage_warmup_vs_measured": {
+    "warmup": {
+      "llm_calls": 1,
+      "successful_calls": 0,
+      "failed_calls": 1,
+      "calls_with_provider_usage": 0,
+      "calls_missing_provider_usage": 0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "total_tokens": null,
+      "models": [
+        "openai/gpt-oss-120b"
+      ],
+      "failed_details": [
+        {
+          "operation_id": "C_warmup",
+          "http_status_code": 429,
+          "error": "RateLimitError: Error code: 429 - {'error': {'message': 'Rate limit reached for model `openai/gpt-oss-120b` in organization `org_01m3215q7senh8jv98k7cybkz7` service tier `on_demand` on tokens per day (TPD): Limit 200000, Used 197904, Requested 2797. Please try again in 5m2.832s. Need more tokens? Upgrade to Dev Tier today at https://console.groq.com/settings/billing', 'type': 'tokens', 'code': 'rate_limit_exceeded'}}"
+        }
+      ]
+    },
+    "measured": {
+      "llm_calls": 0,
+      "successful_calls": 0,
+      "failed_calls": 0,
+      "calls_with_provider_usage": 0,
+      "calls_missing_provider_usage": 0,
+      "prompt_tokens": 0,
+      "completion_tokens": 0,
+      "total_tokens": 0,
+      "models": [],
+      "failed_details": []
+    }
+  },
+  "failed_llm_calls": [
+    {
+      "call_index": 1,
+      "scenario": "scenario_c_retrieval",
+      "operation_id": "C_warmup",
+      "is_warmup": true,
+      "model": "openai/gpt-oss-120b",
+      "http_status_code": 429,
+      "error": "RateLimitError: Error code: 429 - {'error': {'message': 'Rate limit reached for model `openai/gpt-oss-120b` in organization `org_01m3215q7senh8jv98k7cybkz7` service tier `on_demand` on tokens per day (TPD): Limit 200000, Used 197904, Requested 2797. Please try again in 5m2.832s. Need more tokens? Upgrade to Dev Tier today at https://console.groq.com/settings/billing', 'type': 'tokens', 'code': 'rate_limit_exceeded'}}"
+    }
+  ],
+  "resource_summary": {
+    "sample_count": 23,
+    "ram_total_gb": 15.42,
+    "system_cpu_pct": {
+      "min": 2.58,
+      "mean": 13.74,
+      "max": 30.57
+    },
+    "process_cpu_pct": {
+      "min": 0.0,
+      "mean": 7.27,
+      "max": 16.47
+    },
+    "ram_used_gb": {
+      "min": 12.65,
+      "mean": 12.71,
+      "max": 12.8
+    },
+    "process_rss_mib": {
+      "min": 573.9,
+      "mean": 581.37,
+      "max": 582.12
+    },
+    "process_peak_rss_mib": 582.83,
+    "gpu_name": "NVIDIA GeForce RTX 3050 Laptop GPU",
+    "gpu_util_pct": {
+      "min": 0.0,
+      "mean": 0.0,
+      "max": 0.0
+    },
+    "gpu_mem_used_mib": {
+      "min": 0.0,
+      "mean": 70.57,
+      "max": 180.0
+    },
+    "gpu_mem_total_mib": 4096.0
+  },
+  "pgvector_audit": {
+    "live_db_verified": true,
+    "memory_versions_embedding_type": "vector(384)",
+    "indexes": [
+      {
+        "indexname": "idx_memory_versions_embedding",
+        "indexdef": "CREATE INDEX idx_memory_versions_embedding ON public.memory_versions USING hnsw (embedding vector_cosine_ops)"
+      },
+      {
+        "indexname": "idx_memory_versions_status",
+        "indexdef": "CREATE INDEX idx_memory_versions_status ON public.memory_versions USING btree (status)"
+      },
+      {
+        "indexname": "idx_observations_observed_at",
+        "indexdef": "CREATE INDEX idx_observations_observed_at ON public.observations USING btree (observed_at DESC)"
+      },
+      {
+        "indexname": "idx_observations_outcome",
+        "indexdef": "CREATE INDEX idx_observations_outcome ON public.observations USING btree (outcome)"
+      },
+      {
+        "indexname": "memory_versions_pkey",
+        "indexdef": "CREATE UNIQUE INDEX memory_versions_pkey ON public.memory_versions USING btree (id)"
+      },
+      {
+        "indexname": "observations_pkey",
+        "indexdef": "CREATE UNIQUE INDEX observations_pkey ON public.observations USING btree (id)"
+      },
+      {
+        "indexname": "uq_memory_single_current_version",
+        "indexdef": "CREATE UNIQUE INDEX uq_memory_single_current_version ON public.memory_versions USING btree (memory_id) WHERE (status = 'current'::text)"
+      },
+      {
+        "indexname": "uq_memory_version_number",
+        "indexdef": "CREATE UNIQUE INDEX uq_memory_version_number ON public.memory_versions USING btree (memory_id, version_number)"
+      }
+    ]
+  },
+  "cleanup": {
+    "cleanup_performed": true,
+    "observations_deleted": 0,
+    "memories_deleted": 11,
+    "sources_deleted": 11
+  }
+}

@@ -255,4 +255,48 @@ def test_advisory_locks_acquired_in_sorted_order_before_candidate_retrieval(fake
     assert fake_repo.acquired_locks == sorted([k_prod, k_local])
 
 
+def test_confidence_80_threshold_and_simultaneous_same_intent_conflict(fake_repo: InMemoryRepository) -> None:
+    comparator = MemoryComparator(fake_repo)
+    resolver = MemoryResolver()
+
+    # Confidence 0.79 (< 0.80) -> requires review
+    f_low = normalize_fact(
+        ExtractedFact(subject="Service Y", predicate="region", value="us-east-1", confidence=0.79)
+    )
+    d_low = resolver.resolve(f_low, comparator.retrieve_candidates(f_low, _fake_embed(f_low.canonical_text)))
+    assert d_low.outcome == ResolutionOutcome.UNCERTAIN_PENDING_REVIEW
+
+    # Confidence 0.80 (>= 0.80) -> accepted without review
+    f_ok = normalize_fact(
+        ExtractedFact(
+            subject="Service Y",
+            predicate="region",
+            value="us-east-1",
+            valid_from=datetime(2026, 5, 1, tzinfo=timezone.utc),
+            confidence=0.80,
+        )
+    )
+    e_ok = _fake_embed(f_ok.canonical_text)
+    d_ok = resolver.resolve(f_ok, comparator.retrieve_candidates(f_ok, e_ok))
+    assert d_ok.outcome == ResolutionOutcome.ACCEPTED_NEW
+    s1 = fake_repo.create_source("api", "s1", "Service Y region is us-east-1", 0.85)
+    fake_repo.create_new_memory(f_ok, e_ok, s1, "Service Y region is us-east-1", 0.85, d_ok.explanation)
+
+    # Simultaneous different record for the same intent (same valid_from), even with confidence >= 0.80 -> requires review
+    f_sim = normalize_fact(
+        ExtractedFact(
+            subject="Service Y",
+            predicate="region",
+            value="eu-west-1",
+            is_update_claim=True,
+            valid_from=datetime(2026, 5, 1, tzinfo=timezone.utc),
+            confidence=0.95,
+        )
+    )
+    d_sim = resolver.resolve(f_sim, comparator.retrieve_candidates(f_sim, _fake_embed(f_sim.canonical_text)))
+    assert d_sim.outcome == ResolutionOutcome.CONFLICT_PENDING_REVIEW
+    assert d_sim.comparison_details["conflict_reason"] == "simultaneous_conflicting_records"
+
+
+
 

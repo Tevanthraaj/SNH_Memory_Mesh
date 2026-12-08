@@ -63,6 +63,23 @@ def _is_older_temporal(
     return new_utc < old_utc
 
 
+def _is_simultaneous_temporal(
+    new_valid_from: datetime | None,
+    existing_valid_from: datetime | None,
+) -> bool:
+    """Return whether both facts assert the exact same valid_from timestamp."""
+    if new_valid_from is None or existing_valid_from is None:
+        return False
+
+    new_utc = _ensure_utc(new_valid_from)
+    old_utc = _ensure_utc(existing_valid_from)
+
+    assert new_utc is not None
+    assert old_utc is not None
+
+    return new_utc == old_utc
+
+
 class MemoryResolver:
     """Deterministic state machine for resolving incoming facts against existing knowledge."""
 
@@ -312,6 +329,31 @@ class MemoryResolver:
             existing.valid_from,
         )
 
+        simultaneous_valid = _is_simultaneous_temporal(
+            fact.valid_from,
+            existing.valid_from,
+        )
+
+        if simultaneous_valid:
+            return ResolutionDecision(
+                outcome=ResolutionOutcome.CONFLICT_PENDING_REVIEW,
+                target_memory_id=existing.memory_id,
+                target_version_id=existing.version_id,
+                explanation=(
+                    f"Simultaneous conflicting values detected for the same intent "
+                    f"('{existing.value}' vs '{fact.value}' at the same valid_from). "
+                    "Preserved established knowledge and queued the observation for review."
+                ),
+                comparison_details={
+                    **details,
+                    "conflict_reason": "simultaneous_conflicting_records",
+                    "valid_from": (
+                        fact.valid_from.isoformat()
+                        if fact.valid_from else None
+                    ),
+                },
+            )
+
         if older_valid:
             return ResolutionDecision(
                 outcome=ResolutionOutcome.CONFLICT_PENDING_REVIEW,
@@ -334,6 +376,31 @@ class MemoryResolver:
                         existing.valid_from.isoformat()
                         if existing.valid_from else None
                     ),
+                },
+            )
+
+        # An already-ended historical interval (valid_to set) must never supersede
+        # an open-ended current version or a newer version.
+        if fact.valid_to is not None and (
+            existing.valid_to is None
+            or (
+                existing.valid_from is not None
+                and _ensure_utc(fact.valid_to) <= _ensure_utc(existing.valid_from)  # type: ignore[operator]
+            )
+        ):
+            return ResolutionDecision(
+                outcome=ResolutionOutcome.CONFLICT_PENDING_REVIEW,
+                target_memory_id=existing.memory_id,
+                target_version_id=existing.version_id,
+                explanation=(
+                    f"The incoming value ('{fact.value}') already has a bounded "
+                    f"valid_to ({fact.valid_to.isoformat()}) and cannot supersede "
+                    f"current version '{existing.value}'. Queued for review."
+                ),
+                comparison_details={
+                    **details,
+                    "conflict_reason": "ended_interval_cannot_supersede_current",
+                    "incoming_valid_to": fact.valid_to.isoformat(),
                 },
             )
 

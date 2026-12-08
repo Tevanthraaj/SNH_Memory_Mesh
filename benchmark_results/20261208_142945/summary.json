@@ -1,0 +1,197 @@
+{
+  "run_id": "20261208_142945",
+  "generated_at_utc": "2026-12-08T14:39:48.944344+00:00",
+  "environment": {
+    "python_version": "3.13.15",
+    "platform": "Windows-11-10.0.26300-SP0",
+    "cpu_model": "AMD Ryzen 7 4800H with Radeon Graphics",
+    "cpu_logical_cores": 16,
+    "ram_total_gb": 15.42,
+    "gpu": {
+      "available": true,
+      "gpu_name": "NVIDIA GeForce RTX 3050 Laptop GPU",
+      "gpu_util_pct": 0.0,
+      "gpu_mem_used_mib": 0.0,
+      "gpu_mem_total_mib": 4096.0,
+      "error": null
+    }
+  },
+  "configuration": {
+    "database_url_configured": true,
+    "groq_api_key_configured": true,
+    "groq_model": "openai/gpt-oss-120b",
+    "embedding_model": "sentence-transformers/all-MiniLM-L6-v2",
+    "embedding_dimension_runtime": 384,
+    "embedding_device_runtime": "cpu",
+    "normalize_embeddings": true,
+    "warmup_repetitions_per_scenario": 1,
+    "measured_repetitions_per_scenario": 10,
+    "resource_sampling_interval_s": 0.5
+  },
+  "cold_start": {
+    "init_ms": 2199.14,
+    "first_ingest_ms": 6635.074,
+    "first_retrieve_ms": 2489.277,
+    "total_cold_start_ms": 11323.491,
+    "ingest_outcome": "accepted_new",
+    "retrieve_items": 5,
+    "available": true,
+    "subprocess_wall_ms": 30795.073
+  },
+  "latency_ms": {
+    "scenario_a_initial_ingestion": {
+      "count": 9,
+      "mean_ms": 22106.73,
+      "p50_ms": 24199.397,
+      "p95_ms": 45625.659,
+      "min_ms": 4850.842,
+      "max_ms": 45625.659
+    },
+    "scenario_b_contradictory_ingestion": {
+      "count": 10,
+      "mean_ms": 12548.938,
+      "p50_ms": 10458.09,
+      "p95_ms": 36850.884,
+      "min_ms": 5256.111,
+      "max_ms": 36850.884
+    },
+    "scenario_c_retrieval": {
+      "count": 10,
+      "mean_ms": 17947.356,
+      "p50_ms": 20285.861,
+      "p95_ms": 22454.063,
+      "min_ms": 542.884,
+      "max_ms": 22454.063
+    }
+  },
+  "outcomes": {
+    "scenario_a_initial_ingestion": {
+      "accepted_new": 9,
+      "error": 1
+    },
+    "scenario_b_contradictory_ingestion": {
+      "conflict_pending_review": 9,
+      "accepted_new": 1
+    },
+    "scenario_c_retrieval": {
+      "retrieved": 9,
+      "not_found": 1
+    }
+  },
+  "groq_token_usage_by_scenario": {
+    "scenario_a_initial_ingestion": {
+      "llm_calls": 74,
+      "calls_with_provider_usage": 74,
+      "calls_missing_provider_usage": 0,
+      "prompt_tokens": 30470,
+      "completion_tokens": 14469,
+      "total_tokens": 44939,
+      "models": [
+        "openai/gpt-oss-120b"
+      ]
+    },
+    "scenario_b_contradictory_ingestion": {
+      "llm_calls": 30,
+      "calls_with_provider_usage": 30,
+      "calls_missing_provider_usage": 0,
+      "prompt_tokens": 18064,
+      "completion_tokens": 5544,
+      "total_tokens": 23608,
+      "models": [
+        "openai/gpt-oss-120b"
+      ]
+    },
+    "scenario_c_retrieval": {
+      "llm_calls": 11,
+      "calls_with_provider_usage": 10,
+      "calls_missing_provider_usage": 1,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "total_tokens": null,
+      "models": [
+        "openai/gpt-oss-120b"
+      ]
+    }
+  },
+  "resource_summary": {
+    "sample_count": 860,
+    "ram_total_gb": 15.42,
+    "system_cpu_pct": {
+      "min": 1.98,
+      "mean": 11.38,
+      "max": 89.32
+    },
+    "process_cpu_pct": {
+      "min": 0.0,
+      "mean": 0.0,
+      "max": 0.0
+    },
+    "ram_used_gb": {
+      "min": 12.06,
+      "mean": 12.45,
+      "max": 13.34
+    },
+    "process_rss_mib": {
+      "min": 0.0,
+      "mean": 0.0,
+      "max": 0.0
+    },
+    "process_peak_rss_mib": 0.0,
+    "gpu_name": "NVIDIA GeForce RTX 3050 Laptop GPU",
+    "gpu_util_pct": {
+      "min": 0.0,
+      "mean": 0.07,
+      "max": 47.0
+    },
+    "gpu_mem_used_mib": {
+      "min": 0.0,
+      "mean": 3.58,
+      "max": 101.0
+    },
+    "gpu_mem_total_mib": 4096.0
+  },
+  "pgvector_audit": {
+    "live_db_verified": true,
+    "memory_versions_embedding_type": "vector(384)",
+    "indexes": [
+      {
+        "indexname": "idx_memory_versions_embedding",
+        "indexdef": "CREATE INDEX idx_memory_versions_embedding ON public.memory_versions USING hnsw (embedding vector_cosine_ops)"
+      },
+      {
+        "indexname": "idx_memory_versions_status",
+        "indexdef": "CREATE INDEX idx_memory_versions_status ON public.memory_versions USING btree (status)"
+      },
+      {
+        "indexname": "idx_observations_observed_at",
+        "indexdef": "CREATE INDEX idx_observations_observed_at ON public.observations USING btree (observed_at DESC)"
+      },
+      {
+        "indexname": "idx_observations_outcome",
+        "indexdef": "CREATE INDEX idx_observations_outcome ON public.observations USING btree (outcome)"
+      },
+      {
+        "indexname": "memory_versions_pkey",
+        "indexdef": "CREATE UNIQUE INDEX memory_versions_pkey ON public.memory_versions USING btree (id)"
+      },
+      {
+        "indexname": "observations_pkey",
+        "indexdef": "CREATE UNIQUE INDEX observations_pkey ON public.observations USING btree (id)"
+      },
+      {
+        "indexname": "uq_memory_single_current_version",
+        "indexdef": "CREATE UNIQUE INDEX uq_memory_single_current_version ON public.memory_versions USING btree (memory_id) WHERE (status = 'current'::text)"
+      },
+      {
+        "indexname": "uq_memory_version_number",
+        "indexdef": "CREATE UNIQUE INDEX uq_memory_version_number ON public.memory_versions USING btree (memory_id, version_number)"
+      }
+    ]
+  },
+  "cleanup": {
+    "cleanup_performed": true,
+    "observations_deleted": 22,
+    "memories_deleted": 12,
+    "sources_deleted": 22
+  }
+}

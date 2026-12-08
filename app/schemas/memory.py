@@ -157,6 +157,7 @@ class MemoryVersionRecord(BaseModel):
     confidence: float
     status: VersionStatus
     supersedes_version_id: UUID | None = None
+    decision_reason: str = ""
     decision_reason: str
     evidence_count: int = 0
 
@@ -236,6 +237,7 @@ class GraphSnapshotVersion(BaseModel):
     confidence: float
     status: VersionStatus
     supersedes_version_id: UUID | None = None
+    decision_reason: str = ""
 
 
 class GraphSnapshotGroup(BaseModel):
@@ -362,6 +364,8 @@ class RetrievedMemoryItem(BaseModel):
     similarity: float
     evidence_count: int = 0
     retrieval_source: str = "vector"  # "vector" or "graph"
+    supersedes_version_id: UUID | None = None
+    decision_reason: str = ""
 
 
 class RetrieveResponse(BaseModel):
@@ -374,4 +378,11 @@ class RetrieveResponse(BaseModel):
     graph_paths: list[GraphPath] = Field(default_factory=list)
     integrity_warnings: list[str] = Field(default_factory=list)
     synthesized_answer: str | None = None
+
+
+class RetrievalEvent(BaseModel):
+    """Structured real-time event emitted during retrieval and answer synthesis."""
+
+    event: str
+    data: dict[str, Any] = Field(default_factory=dict)
 

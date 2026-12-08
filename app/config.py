@@ -23,7 +23,7 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
 
     # Deterministic memory resolution thresholds
-    low_confidence_threshold: float = 0.60
+    low_confidence_threshold: float = 0.80
     duplicate_similarity_threshold: float = 0.90
     borderline_similarity_threshold: float = 0.78
     candidate_similarity_threshold: float = 0.55

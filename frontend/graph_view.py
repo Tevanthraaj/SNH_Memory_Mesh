@@ -18,6 +18,7 @@ EDGE_COLORS: dict[str, str] = {
     "HAS_VALUE_ENTITY": "#06B6D4",
     "IN_GROUP": "#F59E0B",
     "SUPERSEDES": "#EF4444",
+    "SUPERSEDED_BY": "#38BDF8",
     "SUPPORTS": "#EC4899",
 }
 
@@ -58,16 +59,20 @@ def map_graph_for_renderer(graph_payload: dict[str, Any]) -> dict[str, Any]:
     for node in raw_nodes:
         nid = str(node["id"])
         ntype = str(node.get("node_type", "unknown"))
+        meta = node.get("metadata") or {}
         style = NODE_STYLES.get(ntype, {"color": "#94A3B8", "shape": "circle", "label": ntype})
+        color = style["color"]
+        if ntype == "version" and meta.get("status") == "superseded":
+            color = "#64748B"
         valid_node_ids.add(nid)
         mapped_nodes.append(
             {
                 "id": nid,
                 "node_type": ntype,
                 "label": str(node.get("label") or nid),
-                "color": style["color"],
+                "color": color,
                 "shape": style["shape"],
-                "metadata": node.get("metadata") or {},
+                "metadata": meta,
             }
         )
 
@@ -110,36 +115,36 @@ def render_graph_html(mapped_graph: dict[str, Any], height: int = 620) -> str:
 <head>
 <meta charset="utf-8" />
 <style>
-  * {{ box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }}
-  body {{ margin: 0; padding: 0; background: #0f172a; color: #e2e8f0; overflow: hidden; }}
-  #wrapper {{ position: relative; width: 100%; height: {height}px; border: 1px solid #334155; border-radius: 8px; overflow: hidden; }}
+  * {{ box-sizing: border-box; font-family: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }}
+  body {{ margin: 0; padding: 0; background: #0B0D11; color: #F3F4F6; overflow: hidden; }}
+  #wrapper {{ position: relative; width: 100%; height: {height}px; border: 1px solid #242936; border-radius: 8px; overflow: hidden; background: #0B0D11; }}
   canvas {{ display: block; width: 100%; height: 100%; cursor: grab; }}
   canvas:active {{ cursor: grabbing; }}
   #toolbar {{
     position: absolute; top: 10px; left: 10px; z-index: 10;
     display: flex; gap: 6px; align-items: center; flex-wrap: wrap;
-    background: rgba(15, 23, 42, 0.88); padding: 6px 10px; border-radius: 6px; border: 1px solid #334155;
+    background: rgba(18, 21, 28, 0.92); padding: 6px 10px; border-radius: 6px; border: 1px solid #242936;
   }}
   button {{
-    background: #1e293b; color: #e2e8f0; border: 1px solid #475569;
-    border-radius: 4px; padding: 4px 10px; font-size: 12px; cursor: pointer;
+    background: #181C25; color: #F3F4F6; border: 1px solid #2D3548;
+    border-radius: 5px; padding: 4px 10px; font-size: 12px; cursor: pointer;
   }}
-  button:hover {{ background: #334155; }}
+  button:hover {{ background: #242936; border-color: #6366F1; }}
   #legend {{
     position: absolute; bottom: 10px; left: 10px; z-index: 10;
     display: flex; gap: 10px; flex-wrap: wrap; font-size: 12px;
-    background: rgba(15, 23, 42, 0.88); padding: 6px 10px; border-radius: 6px; border: 1px solid #334155;
+    background: rgba(18, 21, 28, 0.92); padding: 6px 10px; border-radius: 6px; border: 1px solid #242936;
   }}
   .legend-chip {{ display: inline-flex; align-items: center; gap: 5px; }}
-  .dot {{ width: 10px; height: 10px; border-radius: 50%; display: inline-block; }}
+  .dot {{ width: 9px; height: 9px; border-radius: 50%; display: inline-block; }}
   #inspector {{
-    position: absolute; top: 10px; right: 10px; width: 280px; max-height: calc(100% - 20px);
+    position: absolute; top: 10px; right: 10px; width: 290px; max-height: calc(100% - 20px);
     overflow-y: auto; z-index: 10; display: none;
-    background: rgba(15, 23, 42, 0.94); border: 1px solid #475569; border-radius: 6px; padding: 10px;
+    background: rgba(18, 21, 28, 0.96); border: 1px solid #2D3548; border-radius: 8px; padding: 12px;
     font-size: 12px;
   }}
-  #inspector h4 {{ margin: 0 0 6px 0; font-size: 13px; color: #f8fafc; }}
-  #inspector pre {{ margin: 6px 0 0 0; white-space: pre-wrap; word-break: break-word; color: #cbd5e1; font-size: 11px; }}
+  #inspector h4 {{ margin: 0 0 6px 0; font-size: 13px; color: #F3F4F6; }}
+  #inspector pre {{ margin: 6px 0 0 0; white-space: pre-wrap; word-break: break-word; color: #CBD5E1; font-size: 11px; }}
 </style>
 </head>
 <body>
@@ -190,7 +195,7 @@ const nodes = GRAPH.nodes.map((n, i) => {{
     y: Math.sin(angle) * radius,
     vx: 0,
     vy: 0,
-    r: n.node_type === "entity" ? 18 : (n.node_type === "memory" ? 15 : 13),
+    r: (n.node_type === "version" && n.metadata?.status === "current") ? 17 : (n.node_type === "entity" ? 18 : (n.node_type === "memory" ? 15 : 13)),
   }};
 }});
 
@@ -296,6 +301,16 @@ function draw() {{
 
   // Nodes
   for (const n of nodes) {{
+    const isCurrentVer = n.node_type === "version" && n.metadata?.status === "current";
+    if (isCurrentVer) {{
+      ctx.save();
+      ctx.strokeStyle = "#34D399";
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(n.x, n.y, n.r + 4, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }}
     ctx.fillStyle = n.color;
     ctx.strokeStyle = n.id === selectedId ? "#facc15" : "#0f172a";
     ctx.lineWidth = n.id === selectedId ? 3 : 2;

@@ -1,0 +1,43 @@
+{
+  "run_id": "20261208_142945",
+  "timestamp_utc": "2026-12-08T14:39:52.700757+00:00",
+  "git": {
+    "commit": "ce997b926f58fc2fac12c65bb19644a6d1105965",
+    "dirty": true
+  },
+  "python_version": "3.13.15 (tags/v3.13.15:4061bc4, Aug  5 2026, 13:05:39) [MSC v.1944 64 bit (AMD64)]",
+  "platform": "Windows-11-10.0.26300-SP0",
+  "package_versions": {
+    "fastapi": "0.165.1",
+    "uvicorn": "0.55.0",
+    "pydantic": "2.14.4",
+    "pydantic-settings": "2.16.4",
+    "psycopg": "3.3.9",
+    "psycopg-pool": "3.3.3",
+    "pgvector": "0.5.1",
+    "sentence-transformers": "6.3.0",
+    "torch": "2.15.0",
+    "groq": "1.7.0",
+    "networkx": "3.7",
+    "streamlit": "1.68.0",
+    "httpx": "0.29.0",
+    "pytest": "9.2.0"
+  },
+  "commands_executed": [
+    ".\\.venv\\Scripts\\pytest.exe -v",
+    ".\\.venv\\Scripts\\python.exe benchmarks/run_benchmarks.py"
+  ],
+  "benchmark_config": {
+    "warmup_reps": 1,
+    "measured_reps": 10,
+    "sampling_interval_s": 0.5,
+    "subject_namespace": "benchmark_user_20261208_142945_*"
+  },
+  "baseline_pytest_result": "45 passed in 30.66s (exit code 0)",
+  "cleanup": {
+    "cleanup_performed": true,
+    "observations_deleted": 22,
+    "memories_deleted": 12,
+    "sources_deleted": 22
+  }
+}
